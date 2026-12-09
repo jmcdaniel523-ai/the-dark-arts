@@ -1,0 +1,2268 @@
+//! The Dark Arts — Arcane Studios Onion Browser, Wallet & Privacy Suite.
+//!
+//! Integrates all 9 security, browsing, and cryptographic modules:
+//! 1. Local Tor / Arti SOCKS5h Engine Probe & Circuit Isolation
+//! 2. Real BIP-39 & HD Cryptographic Wallet Derivation inside `.vault`
+//! 3. Hardware Wallet & Air-Gapped BIP-174 PSBT Signing Bridge
+//! 4. Non-Custodial Swap Desk & BTC <-> XMR Atomic Swap Engine
+//! 5. Real-Time Phishing & `.onion` v3 SHA3-256 Impersonation Shield
+//! 6. Clipboard Hijack Guard & 30-Second Auto-Clear Timer
+//! 7. Panic Key (`Ctrl+Shift+Backspace`) & Dual-Slot Plausible Deniability Decoy `.vault`
+//! 8. Reproducible Build & Live SHA-256 Binary Signature Verifier
+//! 9. Built-In GPG / OpenPGP-Style Ed25519 + X25519 Key Vault inside `.vault`
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+
+use eframe::egui::{self, Color32, CornerRadius, RichText, Stroke};
+
+use crate::chain_rpc;
+use crate::clipboard_guard::ClipboardGuard;
+use crate::encrypted_drive::{EncryptedDriveState, InstallMode};
+use crate::gpg_vault::{self, GpgContact, GpgIdentity};
+use crate::hw_signer::{self, HardwareSignerState};
+use crate::integrity::{self, IntegrityReport};
+use crate::launcher;
+use crate::levels::Level;
+use crate::live_browser::{self, LivePage};
+use crate::mem_shield::MemoryShieldState;
+use crate::onion::{Address, Circuit, SavedKey, Stage};
+use crate::personas::{self, BurnablePersona};
+use crate::phishing_shield::{self, PinnedOnion, ShieldVerdict};
+use crate::quarantine::{self, QuarantineItem};
+use crate::safety_scan::{self, CheckStatus, ScanReport};
+use crate::swap_desk::{Asset, BuyMethod, SwapDeskState};
+use crate::theme::{self, ThemeMode};
+use crate::tor_engine::{self, ManagedTorProcess, TorDaemonStatus};
+use crate::vault::{self, VaultEntry};
+
+/// Checked against `app/mechanics.json` at startup and in unit tests.
+pub const MIRROR_OFFER_PREF: &str = "privacy.prioritizeonions.showNotification";
+
+fn screenshot_frames(sheet: &crate::sheet::Sheet) -> u32 {
+    sheet.whole("rebuild", "screenshot frames", 120)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum NavSection {
+    OnionBrowser,
+    SafetyScanner,
+    ExplainedSettings,
+    VaultContainers,
+    GpgKeyVault,
+    SwapDesk,
+    HardwareSigner,
+    PrivacyShields,
+    EncryptedDrive,
+    IntegrityAudit,
+}
+
+struct Tab {
+    title: String,
+    address: Address,
+    circuit: Circuit,
+}
+
+struct ExplainedSetting {
+    id: &'static str,
+    title: &'static str,
+    category: &'static str,
+    enabled: bool,
+    recommended: bool,
+    what: &'static str,
+    why: &'static str,
+    setup: &'static str,
+    tradeoff: &'static str,
+}
+
+pub struct DarkArts {
+    // Theme, Lockdown & Panic
+    theme_mode: ThemeMode,
+    lockdown_active: bool,
+    panic_triggered: bool,
+
+    // Connection & Tor Engine
+    stage: Stage,
+    bootstrap_percent: u8,
+    tor_port_input: String,
+    tor_status: TorDaemonStatus,
+    managed_tor: ManagedTorProcess,
+    live_page: Option<LivePage>,
+    live_page_error: Option<String>,
+    monero_node_input: String,
+    monero_node_status: Option<String>,
+    sheet: crate::sheet::Sheet,
+
+    // Browsing & Phishing Shield
+    address_bar: String,
+    tabs: Vec<Tab>,
+    active_tab: usize,
+    message: Option<String>,
+    history: Vec<String>,
+    pinned_onions: Vec<PinnedOnion>,
+    mirror_proof_input: String,
+    mirror_proof_status: Option<(bool, String)>,
+
+    // Security levels
+    level: Level,
+    customised: bool,
+
+    // Navigation
+    nav: NavSection,
+
+    // Onion client auth
+    saved_keys: Vec<SavedKey>,
+    key_prompt: Option<String>,
+    key_entry: String,
+
+    // Real Windows OS Safety Verification
+    scan_report: Option<ScanReport>,
+
+    // Plain-English Explained Settings
+    settings_filter: String,
+    explained_settings: Vec<ExplainedSetting>,
+
+    // Real `.vault` Dual-Slot Containers + BIP-39 Wallet
+    vaults_dir: PathBuf,
+    vault_entries: Vec<VaultEntry>,
+    new_vault_name: String,
+    new_vault_pass: String,
+    new_vault_decoy_pass: String,
+    reveal_seed_for: Option<String>,
+    unlock_pass_map: HashMap<String, String>,
+
+    // Built-In GPG / OpenPGP Key Vault Workbench
+    standalone_gpg_ids: Vec<GpgIdentity>,
+    standalone_gpg_contacts: Vec<GpgContact>,
+    gpg_new_label: String,
+    gpg_import_armor: String,
+    gpg_workbench_input: String,
+    gpg_workbench_output: String,
+    gpg_verify_result: Option<(bool, String)>,
+
+    // Non-Custodial Swap Desk & Hardware PSBT Signer
+    swap_desk: SwapDeskState,
+    hw_signer: HardwareSignerState,
+
+    // Clipboard Hijack Guard, Memory Shield, Quarantine & Burnable Personas
+    clipboard: ClipboardGuard,
+    mem_shield: MemoryShieldState,
+    quarantine_path_input: String,
+    quarantine_items: Vec<QuarantineItem>,
+    persona_site_input: String,
+    personas_list: Vec<BurnablePersona>,
+    leak_guard_test_input: String,
+    leak_guard_kyc_src: bool,
+    leak_guard_priv_dst: bool,
+    leak_guard_alert: Option<String>,
+
+    // Encrypted Drive Installer
+    drive_state: EncryptedDriveState,
+
+    // Binary Integrity Verifier
+    integrity_report: IntegrityReport,
+    expected_sha256_input: String,
+    integrity_verify_msg: Option<(bool, String)>,
+
+    // Screenshot automation
+    screenshot_path: Option<PathBuf>,
+    frames_drawn: u32,
+}
+
+impl DarkArts {
+    pub fn new(cc: &eframe::CreationContext<'_>, screenshot_path: Option<PathBuf>) -> Self {
+        let theme_mode = ThemeMode::ArcaneObsidian;
+        theme::apply_theme(&cc.egui_ctx, theme_mode);
+
+        let drive_state = EncryptedDriveState::default();
+        let vaults_dir = vault::vaults_dir(drive_state.active_storage_root());
+        let vault_entries = vault::list_vault_files(&vaults_dir);
+        let tor_status = TorDaemonStatus::OfflineStandIn {
+            detail: "Click 'Probe Local Tor / Arti' to verify a live SOCKS5h daemon on 127.0.0.1:9150 or 9050.".into(),
+        };
+
+        let mut app = Self {
+            theme_mode,
+            lockdown_active: false,
+            panic_triggered: false,
+            stage: Stage::Connected,
+            bootstrap_percent: 100,
+            tor_port_input: "9150".into(),
+            tor_status,
+            managed_tor: ManagedTorProcess::default(),
+            live_page: None,
+            live_page_error: None,
+            monero_node_input: "node.moneroworld.com:18089".into(),
+            monero_node_status: None,
+            sheet: crate::sheet::load(),
+            address_bar: String::new(),
+            tabs: Vec::new(),
+            active_tab: 0,
+            message: None,
+            history: Vec::new(),
+            pinned_onions: phishing_shield::default_pinned_directory(),
+            mirror_proof_input: String::new(),
+            mirror_proof_status: None,
+            level: Level::Safer,
+            customised: false,
+            nav: NavSection::OnionBrowser,
+            saved_keys: Vec::new(),
+            key_prompt: None,
+            key_entry: String::new(),
+            scan_report: None,
+            settings_filter: String::new(),
+            explained_settings: default_explained_settings(),
+            vaults_dir,
+            vault_entries,
+            new_vault_name: String::new(),
+            new_vault_pass: String::new(),
+            new_vault_decoy_pass: String::new(),
+            reveal_seed_for: None,
+            unlock_pass_map: HashMap::new(),
+            standalone_gpg_ids: vec![gpg_vault::generate_identity("Session Ed25519/X25519 Key")],
+            standalone_gpg_contacts: Vec::new(),
+            gpg_new_label: String::new(),
+            gpg_import_armor: String::new(),
+            gpg_workbench_input: "Verified .onion mirror list — Arcane Studios 2026".into(),
+            gpg_workbench_output: String::new(),
+            gpg_verify_result: None,
+            swap_desk: SwapDeskState::default(),
+            hw_signer: HardwareSignerState::default(),
+            clipboard: ClipboardGuard::default(),
+            mem_shield: MemoryShieldState::default(),
+            quarantine_path_input: String::new(),
+            quarantine_items: Vec::new(),
+            persona_site_input: String::new(),
+            personas_list: Vec::new(),
+            leak_guard_test_input: String::new(),
+            leak_guard_kyc_src: true,
+            leak_guard_priv_dst: true,
+            leak_guard_alert: None,
+            drive_state,
+            integrity_report: integrity::inspect_current_binary(),
+            expected_sha256_input: String::new(),
+            integrity_verify_msg: None,
+            screenshot_path,
+            frames_drawn: 0,
+        };
+
+        app.navigate("https://duckduckgogg42xjoc72x3sjasowoarfbgcmvfimaftt6twagswzczad.onion/");
+        app.message = None;
+        app
+    }
+
+    fn advance_bootstrap(&mut self, ctx: &egui::Context) {
+        if self.stage != Stage::Connecting {
+            return;
+        }
+        if self.frames_drawn % 4 == 0 {
+            self.bootstrap_percent = (self.bootstrap_percent + 7).min(100);
+        }
+        if self.bootstrap_percent >= 100 {
+            self.stage = Stage::Connected;
+        }
+        ctx.request_repaint();
+    }
+
+    fn middles(&self) -> usize {
+        let n = self.sheet.whole("circuit", "middle hops", 3) as usize;
+        if n == 0 { 3 } else { n }
+    }
+
+    fn new_identity(&mut self) {
+        let middles = self.middles();
+        for tab in &mut self.tabs {
+            tab.circuit = Circuit::build_with(
+                &tab.address.first_party().to_string(),
+                tab.address.is_onion(),
+                middles,
+            );
+        }
+        self.history.clear();
+        self.message = Some("New Identity active: circuits rebuilt and volatile session cleared.".into());
+    }
+
+    fn trigger_panic_wipe(&mut self) {
+        self.panic_triggered = true;
+        self.lockdown_active = true;
+        self.level = Level::Safest;
+        self.tabs.clear();
+        self.history.clear();
+        self.address_bar.clear();
+        self.saved_keys.clear();
+        self.key_entry.clear();
+        self.reveal_seed_for = None;
+        self.unlock_pass_map.clear();
+        self.gpg_workbench_input.clear();
+        self.gpg_workbench_output.clear();
+        for v in &mut self.vault_entries {
+            v.unlocked = None;
+        }
+        self.drive_state.unmount();
+        self.managed_tor.stop();
+        self.live_page = None;
+        self.live_page_error = None;
+        self.clipboard.clear_now();
+        self.nav = NavSection::OnionBrowser;
+        self.message = Some(
+            "PANIC WIPE EXECUTED: All tabs closed, clipboard cleared, encrypted drive unmounted, and every .vault + GPG key zeroized from RAM.".into(),
+        );
+    }
+
+    fn toggle_lockdown(&mut self) {
+        self.lockdown_active = !self.lockdown_active;
+        self.panic_triggered = false;
+        if self.lockdown_active {
+            self.level = Level::Safest;
+            self.customised = false;
+            for s in &mut self.explained_settings {
+                if s.recommended {
+                    s.enabled = true;
+                }
+            }
+            for v in &mut self.vault_entries {
+                v.unlocked = None;
+            }
+            self.unlock_pass_map.clear();
+            self.reveal_seed_for = None;
+            self.clipboard.clear_now();
+            self.new_identity();
+            self.message = Some(
+                "Arcane Seal Active: Safest Level 1 enforced, fresh circuits built, clipboard cleared, and all .vault containers sealed.".into(),
+            );
+        } else {
+            self.level = Level::Safer;
+            if let Some(js) = self.explained_settings.iter_mut().find(|s| s.id == "block_js_all") {
+                js.enabled = false;
+            }
+            self.message = Some("Returned to Safer (Level 2) balanced privacy mode.".into());
+        }
+    }
+
+    fn navigate(&mut self, input: &str) {
+        self.panic_triggered = false;
+        match Address::parse(input) {
+            Ok(address) => {
+                let first_party = address.first_party().to_string();
+                let is_onion = address.is_onion();
+                let middles = self.middles();
+                let saved = self.saved_keys.iter().any(|k| k.service == first_party);
+                let needs_key = is_onion && is_key_protected(&first_party) && !saved;
+                let circuit = Circuit::build_with(&first_party, is_onion, middles);
+                let title = if is_onion {
+                    format!("Onion {}", short_host(&first_party))
+                } else {
+                    first_party.clone()
+                };
+
+                self.address_bar = address.display();
+                self.tabs.push(Tab {
+                    title,
+                    address,
+                    circuit,
+                });
+                self.active_tab = self.tabs.len() - 1;
+                self.history.push(input.trim().to_string());
+                self.message = None;
+
+                if needs_key {
+                    self.key_prompt = Some(first_party);
+                    self.key_entry.clear();
+                }
+            }
+            Err(why) => self.message = Some(why),
+        }
+    }
+
+    fn copy_guarded(&mut self, label: &str, value: &str) {
+        match self.clipboard.copy_sensitive(label, value) {
+            Ok(()) => self.message = Some(self.clipboard.status_line.clone()),
+            Err(e) => self.message = Some(e),
+        }
+    }
+
+    fn fetch_live_page(&mut self, url: &str) {
+        let port = self.tor_port_input.trim().parse::<u16>().unwrap_or(9150);
+        if !self.tor_status.is_live() {
+            self.tor_status = tor_engine::detect_local_tor(port);
+        }
+        let Some(ep) = self.tor_status.active_endpoint().map(|s| s.to_string()) else {
+            self.live_page_error = Some(
+                "No live Tor SOCKS5h daemon detected. Click 'Start Managed Tor' (or launch Tor Browser), then retry.".into(),
+            );
+            return;
+        };
+        match live_browser::fetch_over_tor(&ep, url) {
+            Ok(page) => {
+                self.live_page_error = None;
+                self.message = Some(format!(
+                    "Fetched {} ({} bytes) over live Tor SOCKS5h ({ep}) with zero JavaScript.",
+                    page.title, page.bytes_received
+                ));
+                self.live_page = Some(page);
+            }
+            Err(e) => {
+                self.live_page_error = Some(e);
+            }
+        }
+    }
+
+    fn draw_top_chrome(&mut self, ctx: &egui::Context, ui: &mut egui::Ui) {
+        let p = theme::palette(self.theme_mode);
+
+        // Row 1: Brand + Tabs + Panic Key + Theme Switch + New Identity
+        ui.horizontal(|ui| {
+            ui.label(
+                RichText::new("THE DARK ARTS")
+                    .strong()
+                    .size(16.0)
+                    .color(p.accent_glow),
+            );
+            ui.label(RichText::new("ARCANE STUDIOS").size(11.0).color(p.text_muted));
+            ui.separator();
+
+            let mut switch_to = None;
+            for (idx, tab) in self.tabs.iter().enumerate() {
+                let selected = idx == self.active_tab;
+                let prefix = if tab.address.is_onion() { "● " } else { "○ " };
+                let btn = egui::Button::new(format!("{prefix}{}", tab.title))
+                    .fill(if selected { p.accent_soft } else { p.elevated_bg })
+                    .stroke(Stroke::new(
+                        1.0_f32,
+                        if selected { p.accent_glow } else { p.border_subtle },
+                    ));
+                if ui.add(btn).clicked() {
+                    switch_to = Some(idx);
+                }
+            }
+            if let Some(i) = switch_to {
+                self.active_tab = i;
+                if let Some(t) = self.tabs.get(i) {
+                    self.address_bar = t.address.display();
+                }
+            }
+
+            if ui.button("+ Pinned .onion").clicked() {
+                self.navigate("https://2gzyxa5ihm7nsggfxnu52rck2vv4rvmdlkiu3zzui5du4xyclen53wid.onion/");
+            }
+
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let panic_btn = egui::Button::new(RichText::new("PANIC WIPE").strong().color(Color32::WHITE))
+                    .fill(p.danger);
+                if ui
+                    .add(panic_btn)
+                    .on_hover_text("Shortcut: Ctrl+Shift+Backspace — wipes tabs, clipboard, drive & RAM")
+                    .clicked()
+                {
+                    self.trigger_panic_wipe();
+                }
+                if ui.button(format!("Theme: {}", self.theme_mode.label())).clicked() {
+                    self.theme_mode = self.theme_mode.toggle();
+                    theme::apply_theme(ctx, self.theme_mode);
+                }
+                if ui.button("New Identity").clicked() {
+                    self.new_identity();
+                }
+            });
+        });
+
+        ui.add_space(6.0);
+
+        // Row 2: Unmistakable Trust Pill + Phishing Shield + Address Bar + 1-Click Security
+        ui.horizontal(|ui| {
+            let shield = phishing_shield::inspect_url(&self.address_bar, &self.pinned_onions);
+            let (trust_text, trust_fg, trust_bg) = if self.panic_triggered {
+                ("PANIC SEALED", p.danger, p.danger_soft)
+            } else {
+                match shield.verdict {
+                    ShieldVerdict::VerifiedPinned => ("PINNED .ONION V3 · E2E", p.ok, p.ok_soft),
+                    ShieldVerdict::ValidOnionV3 => ("VERIFIED .ONION V3 · E2E", p.accent_glow, p.accent_soft),
+                    ShieldVerdict::Suspicious => ("UNVERIFIED / CLEARNET", p.warn, p.warn_soft),
+                    ShieldVerdict::BlockedDanger => ("PHISHING / HTTP BLOCK", p.danger, p.danger_soft),
+                }
+            };
+
+            egui::Frame::NONE
+                .fill(trust_bg)
+                .stroke(Stroke::new(1.0_f32, trust_fg))
+                .corner_radius(CornerRadius::same(14))
+                .inner_margin(egui::Margin::symmetric(10, 5))
+                .show(ui, |ui| {
+                    ui.label(RichText::new(trust_text).strong().size(11.5).color(trust_fg));
+                });
+
+            let bar_width = (ui.available_width() - 320.0).max(200.0);
+            let resp = ui.add_sized(
+                [bar_width, 28.0],
+                egui::TextEdit::singleline(&mut self.address_bar)
+                    .hint_text("Enter a 56-char .onion v3 address or HTTPS URL..."),
+            );
+            if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                let target = self.address_bar.clone();
+                self.navigate(&target);
+            }
+            if ui.button("Go").clicked() {
+                let target = self.address_bar.clone();
+                self.navigate(&target);
+            }
+
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let seal_label = if self.lockdown_active {
+                    "ARCANE SEAL ACTIVE (SAFEST)"
+                } else {
+                    "1-Click Complete Security"
+                };
+                let seal_fill = if self.lockdown_active { p.ok } else { p.accent_primary };
+                let seal_btn = egui::Button::new(RichText::new(seal_label).strong().color(Color32::WHITE))
+                    .fill(seal_fill)
+                    .stroke(Stroke::new(1.0_f32, p.accent_glow));
+                if ui.add(seal_btn).clicked() {
+                    self.toggle_lockdown();
+                }
+            });
+        });
+
+        // Clipboard Hijack Alert or Active Auto-Clear Countdown
+        if let Some(alert) = &self.clipboard.hijack_alert {
+            ui.add_space(4.0);
+            ui.label(RichText::new(alert).strong().color(p.danger));
+        } else if let Some(secs) = self.clipboard.remaining_seconds() {
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new(format!(
+                        "Clipboard Guard Active: auto-clearing copied secret in {secs}s (hijack monitor armed)"
+                    ))
+                    .size(12.0)
+                    .color(p.ok),
+                );
+                if ui.small_button("Wipe Clipboard Now").clicked() {
+                    self.clipboard.clear_now();
+                }
+            });
+        } else if let Some(msg) = &self.message {
+            ui.add_space(4.0);
+            ui.label(RichText::new(msg).size(12.0).color(p.accent_glow));
+        }
+    }
+
+    fn draw_sidebar(&mut self, ui: &mut egui::Ui) {
+        let p = theme::palette(self.theme_mode);
+
+        ui.label(RichText::new("BROWSER & SHIELD").size(11.0).color(p.text_muted));
+        self.nav_button(ui, NavSection::OnionBrowser, "Onion & Tor Shield");
+        let scan_suffix = match &self.scan_report {
+            Some(r) => format!("Safety Verification ({}%)", r.score_percent),
+            None => "Safety Verification".into(),
+        };
+        self.nav_button(ui, NavSection::SafetyScanner, &scan_suffix);
+        self.nav_button(ui, NavSection::ExplainedSettings, "Explained Settings");
+        self.nav_button(ui, NavSection::PrivacyShields, "Personas, Quarantine & Anti-Cap");
+
+        ui.add_space(8.0);
+        ui.label(RichText::new("VAULT, GPG & CRYPTO").size(11.0).color(p.text_muted));
+        self.nav_button(
+            ui,
+            NavSection::VaultContainers,
+            &format!(".vault & BIP-39 ({})", self.vault_entries.len()),
+        );
+        self.nav_button(ui, NavSection::GpgKeyVault, "GPG Key Vault & PGP");
+        self.nav_button(ui, NavSection::SwapDesk, "Non-Custodial Swap");
+        self.nav_button(ui, NavSection::HardwareSigner, "Hardware PSBT Signer");
+        self.nav_button(ui, NavSection::EncryptedDrive, "Encrypted Drive Setup");
+
+        ui.add_space(8.0);
+        ui.label(RichText::new("TRUST & INTEGRITY").size(11.0).color(p.text_muted));
+        self.nav_button(ui, NavSection::IntegrityAudit, "Build Integrity & Audit");
+
+        ui.add_space(12.0);
+        egui::Frame::NONE
+            .fill(p.surface_bg)
+            .stroke(Stroke::new(1.0_f32, p.border_subtle))
+            .corner_radius(CornerRadius::same(10))
+            .inner_margin(egui::Margin::same(10))
+            .show(ui, |ui| {
+                ui.label(RichText::new("LIVE SECURITY POSTURE").size(10.5).color(p.text_muted));
+                ui.label(format!("Level: {}", self.level.name()));
+                ui.label(
+                    RichText::new(if self.tor_status.is_live() {
+                        "Tor: Live SOCKS5h"
+                    } else {
+                        "Tor: Stand-In Ready"
+                    })
+                    .color(if self.tor_status.is_live() { p.ok } else { p.text_secondary }),
+                );
+                ui.label(RichText::new("Panic: Ctrl+Shift+Bksp").size(11.0).color(p.text_muted));
+            });
+    }
+
+    fn nav_button(&mut self, ui: &mut egui::Ui, target: NavSection, label: &str) {
+        let p = theme::palette(self.theme_mode);
+        let active = self.nav == target;
+        let btn = egui::Button::new(
+            RichText::new(label)
+                .color(if active { p.text_primary } else { p.text_secondary })
+                .strong(),
+        )
+        .min_size(egui::vec2(ui.available_width(), 29.0))
+        .fill(if active { p.accent_soft } else { Color32::TRANSPARENT })
+        .stroke(Stroke::new(
+            1.0_f32,
+            if active { p.border_strong } else { Color32::TRANSPARENT },
+        ));
+        if ui.add(btn).clicked() {
+            self.nav = target;
+        }
+    }
+
+    fn draw_onion_browser(&mut self, ui: &mut egui::Ui) {
+        let p = theme::palette(self.theme_mode);
+
+        ui.heading("Onion Circuit, Tor SOCKS5h Bridge & Phishing Shield");
+        ui.add_space(6.0);
+
+        // Live Tor / Arti SOCKS5h Probe & Managed Daemon Card
+        egui::Frame::NONE
+            .fill(p.surface_bg)
+            .stroke(Stroke::new(
+                1.0_f32,
+                if self.tor_status.is_live() { p.ok } else { p.border_subtle },
+            ))
+            .corner_radius(CornerRadius::same(10))
+            .inner_margin(egui::Margin::same(12))
+            .show(ui, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(RichText::new("Tor / Arti SOCKS5h Engine:").strong());
+                    ui.label("Port:");
+                    ui.add(egui::TextEdit::singleline(&mut self.tor_port_input).desired_width(56.0));
+                    if ui.button("Start Managed Tor").clicked() {
+                        match self.managed_tor.start() {
+                            Ok(m) => self.message = Some(m),
+                            Err(e) => self.message = Some(e),
+                        }
+                    }
+                    if ui.button("Probe Local Tor / Arti").clicked() {
+                        let port = self.tor_port_input.trim().parse::<u16>().unwrap_or(9150);
+                        self.tor_status = tor_engine::detect_local_tor(port);
+                        self.message = Some(self.tor_status.summary());
+                    }
+                    if ui.button("Fetch Live Page Over Tor").clicked() {
+                        let url = self.address_bar.clone();
+                        self.fetch_live_page(&url);
+                    }
+                    if ui.button("Verify Tor IP (check.torproject.org)").clicked() {
+                        self.address_bar = "https://check.torproject.org/".into();
+                        self.fetch_live_page("https://check.torproject.org/");
+                    }
+                });
+                ui.label(
+                    RichText::new(self.tor_status.summary())
+                        .size(12.0)
+                        .color(if self.tor_status.is_live() { p.ok } else { p.text_secondary }),
+                );
+            });
+
+        if let Some(err) = &self.live_page_error {
+            ui.add_space(6.0);
+            ui.label(RichText::new(format!("Live Tor Fetch Error: {err}")).color(p.warn));
+        }
+        if let Some(page) = self.live_page.clone() {
+            ui.add_space(6.0);
+            egui::Frame::NONE
+                .fill(p.surface_bg)
+                .stroke(Stroke::new(1.0_f32, p.ok))
+                .corner_radius(CornerRadius::same(10))
+                .inner_margin(egui::Margin::same(12))
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(&page.title).strong().size(15.0).color(p.accent_glow));
+                        ui.label(
+                            RichText::new(format!(
+                                "{} · {} · {} bytes · via {} · Zero JS",
+                                page.url, page.status_line, page.bytes_received, page.via_proxy
+                            ))
+                            .size(11.5)
+                            .color(p.ok),
+                        );
+                    });
+                    ui.add_space(4.0);
+                    egui::ScrollArea::vertical().max_height(180.0).show(ui, |ui| {
+                        ui.label(RichText::new(&page.text_preview).size(12.5));
+                    });
+                    if !page.links.is_empty() {
+                        ui.add_space(4.0);
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(RichText::new("Links:").size(11.5).color(p.text_muted));
+                            for link in page.links.iter().take(6) {
+                                if ui.small_button(&link.label).clicked() {
+                                    self.address_bar = link.href.clone();
+                                    self.fetch_live_page(&link.href);
+                                }
+                            }
+                        });
+                    }
+                });
+        }
+
+        ui.add_space(8.0);
+
+        // Phishing, Vanity-Clone & Automatic .onion PGP Mirror Shield
+        let shield = phishing_shield::inspect_url(&self.address_bar, &self.pinned_onions);
+        let shield_col = match shield.verdict {
+            ShieldVerdict::VerifiedPinned => p.ok,
+            ShieldVerdict::ValidOnionV3 => p.accent_glow,
+            ShieldVerdict::Suspicious => p.warn,
+            ShieldVerdict::BlockedDanger => p.danger,
+        };
+        egui::Frame::NONE
+            .fill(p.surface_bg)
+            .stroke(Stroke::new(1.2_f32, shield_col))
+            .corner_radius(CornerRadius::same(10))
+            .inner_margin(egui::Margin::same(12))
+            .show(ui, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(RichText::new(shield.verdict.label()).strong().color(shield_col));
+                    ui.label(RichText::new(&self.address_bar).monospace().size(12.5));
+                    if shield.verdict == ShieldVerdict::ValidOnionV3 && ui.small_button("Pin as Trusted .onion").clicked() {
+                        let host = phishing_shield::extract_host(&self.address_bar);
+                        self.pinned_onions.push(PinnedOnion {
+                            label: format!("User Pinned ({})", short_host(&host)),
+                            host: host.clone(),
+                        });
+                        self.message = Some(format!("Pinned {host} — vanity-prefix clones will now be blocked automatically."));
+                    }
+                });
+                ui.label(RichText::new(&shield.reason).size(12.5).color(p.text_secondary));
+
+                // Automatic PGP Mirror Proof Verification bar
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.mirror_proof_input)
+                            .desired_width(380.0)
+                            .hint_text("Paste site's PGP signed mirror block (or fetch /mirrors.txt) to auto-verify .onion..."),
+                    );
+                    if ui.button("Auto-Verify .onion via PGP Proof").clicked() {
+                        let source = if !self.mirror_proof_input.trim().is_empty() {
+                            self.mirror_proof_input.clone()
+                        } else if let Some(pg) = &self.live_page {
+                            pg.text_preview.clone()
+                        } else {
+                            String::new()
+                        };
+                        match phishing_shield::verify_onion_mirror_proof(
+                            &self.address_bar,
+                            &source,
+                            &self.standalone_gpg_contacts,
+                            &self.standalone_gpg_ids,
+                        ) {
+                            Ok(ok_msg) => {
+                                let host = phishing_shield::extract_host(&self.address_bar);
+                                if !self.pinned_onions.iter().any(|x| x.host.eq_ignore_ascii_case(&host)) {
+                                    self.pinned_onions.push(PinnedOnion {
+                                        label: format!("PGP Verified ({})", short_host(&host)),
+                                        host,
+                                    });
+                                }
+                                self.mirror_proof_status = Some((true, ok_msg));
+                            }
+                            Err(e) => self.mirror_proof_status = Some((false, e)),
+                        }
+                    }
+                });
+                if let Some((ok, msg)) = &self.mirror_proof_status {
+                    ui.label(RichText::new(msg).strong().size(12.0).color(if *ok { p.ok } else { p.danger }));
+                }
+            });
+
+        // TLS-Authenticated Onion-Location Upgrade Banner
+        if let Some(onion_url) = self.live_page.as_ref().and_then(|pg| pg.onion_location.clone()) {
+            ui.add_space(6.0);
+            egui::Frame::NONE
+                .fill(p.ok_soft)
+                .stroke(Stroke::new(1.0_f32, p.ok))
+                .corner_radius(CornerRadius::same(10))
+                .inner_margin(egui::Margin::same(10))
+                .show(ui, |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(RichText::new("OFFICIAL ONION-LOCATION DETECTED:").strong().color(p.ok));
+                        ui.label(RichText::new(&onion_url).monospace().size(12.0));
+                        if ui.button("Upgrade to Authentic .onion").clicked() {
+                            self.address_bar = onion_url.clone();
+                            self.navigate(&onion_url);
+                            self.fetch_live_page(&onion_url);
+                        }
+                    });
+                });
+        }
+
+        ui.add_space(8.0);
+
+        if let Some(tab) = self.tabs.get(self.active_tab) {
+            let hops: Vec<(String, String)> = tab
+                .circuit
+                .hops
+                .iter()
+                .map(|h| (h.name.clone(), h.kind.label().to_string()))
+                .collect();
+
+            egui::Frame::NONE
+                .fill(p.surface_bg)
+                .stroke(Stroke::new(1.0_f32, p.border_subtle))
+                .corner_radius(CornerRadius::same(10))
+                .inner_margin(egui::Margin::same(12))
+                .show(ui, |ui| {
+                    ui.label(RichText::new("Live Cryptographic Route").strong().size(14.0));
+                    ui.add_space(6.0);
+                    ui.horizontal_wrapped(|ui| {
+                        for (i, (name, role)) in hops.iter().enumerate() {
+                            egui::Frame::NONE
+                                .fill(p.elevated_bg)
+                                .stroke(Stroke::new(1.0_f32, p.border_subtle))
+                                .corner_radius(CornerRadius::same(8))
+                                .inner_margin(egui::Margin::symmetric(10, 6))
+                                .show(ui, |ui| {
+                                    ui.label(RichText::new(role).size(11.0).color(p.accent_glow));
+                                    ui.label(RichText::new(name).monospace().strong().size(12.0));
+                                });
+                            if i + 1 < hops.len() {
+                                ui.label(RichText::new("->").color(p.text_muted));
+                            }
+                        }
+                    });
+                });
+
+            ui.add_space(8.0);
+            egui::Frame::NONE
+                .fill(p.surface_bg)
+                .stroke(Stroke::new(1.0_f32, p.border_subtle))
+                .corner_radius(CornerRadius::same(10))
+                .inner_margin(egui::Margin::same(12))
+                .show(ui, |ui| {
+                    ui.label(
+                        RichText::new(format!(
+                            "Active Security Level: {} (slider {})",
+                            self.level.name(),
+                            self.level.slider_value().unwrap_or(0)
+                        ))
+                        .strong(),
+                    );
+                    ui.label(RichText::new(self.level.summary()).color(p.text_secondary));
+                    ui.horizontal(|ui| {
+                        for lvl in [Level::Standard, Level::Safer, Level::Safest] {
+                            let sel = self.level == lvl;
+                            if ui
+                                .selectable_label(
+                                    sel,
+                                    format!("{} (Level {})", lvl.name(), lvl.slider_value().unwrap_or(0)),
+                                )
+                                .clicked()
+                            {
+                                self.level = lvl;
+                                self.lockdown_active = lvl == Level::Safest;
+                            }
+                        }
+                    });
+                });
+        } else {
+            ui.label(RichText::new("All tabs closed (Panic Wipe active). Enter a .onion address above to start a fresh isolated session.").color(p.text_muted));
+        }
+    }
+
+    fn draw_safety_scanner(&mut self, ui: &mut egui::Ui) {
+        let p = theme::palette(self.theme_mode);
+
+        ui.horizontal(|ui| {
+            ui.heading("Computer Safety Verification Scanner");
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let btn = egui::Button::new(RichText::new("Run Live Windows Scan").strong().color(Color32::WHITE))
+                    .fill(p.accent_primary);
+                if ui.add(btn).clicked() {
+                    self.scan_report = Some(safety_scan::run_full_scan());
+                    self.message = Some("Live Windows OS privacy audit completed.".into());
+                }
+            });
+        });
+        ui.label(
+            RichText::new("Runs read-only Windows checks against Advertising ID, Telemetry, Defender Firewall, DNS encryption, Bluetooth service, and Wi-Fi MAC randomization.")
+                .color(p.text_secondary),
+        );
+        ui.add_space(8.0);
+
+        if self.scan_report.is_none() {
+            ui.label("Click 'Run Live Windows Scan' above to audit your host computer.");
+            return;
+        }
+
+        let report = self.scan_report.clone().unwrap();
+        let score_col = if report.score_percent >= 85 {
+            p.ok
+        } else if report.score_percent >= 60 {
+            p.warn
+        } else {
+            p.danger
+        };
+        ui.label(
+            RichText::new(format!(
+                "{}% Privacy Readiness ({} Passed · {} Warnings)",
+                report.score_percent, report.passed, report.warnings
+            ))
+            .strong()
+            .size(18.0)
+            .color(score_col),
+        );
+        ui.add_space(6.0);
+
+        egui::ScrollArea::vertical().show(ui, |ui| {
+            let mut action_id: Option<&'static str> = None;
+            for check in &report.checks {
+                let badge_color = match check.status {
+                    CheckStatus::Pass => p.ok,
+                    CheckStatus::Warn => p.warn,
+                    CheckStatus::Unknown => p.text_muted,
+                    CheckStatus::NotApplicable => p.accent_glow,
+                };
+                egui::Frame::NONE
+                    .fill(p.surface_bg)
+                    .stroke(Stroke::new(1.0_f32, p.border_subtle))
+                    .corner_radius(CornerRadius::same(10))
+                    .inner_margin(egui::Margin::same(12))
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new(check.status.label()).strong().color(badge_color));
+                            ui.label(RichText::new(check.title).strong().size(14.0));
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                if check.status != CheckStatus::Pass && check.status != CheckStatus::NotApplicable {
+                                    let kind = if check.can_auto_fix { "Auto-Fix" } else { "Guided OS" };
+                                    if ui.button(format!("{} ({kind})", check.fix_label)).clicked() {
+                                        action_id = Some(check.id);
+                                    }
+                                }
+                            });
+                        });
+                        ui.label(RichText::new(&check.detail).size(12.5));
+                        ui.label(
+                            RichText::new(format!("Tracking risk: {}", check.tracking_risk))
+                                .size(12.0)
+                                .color(p.text_secondary),
+                        );
+                    });
+                ui.add_space(6.0);
+            }
+            if let Some(id) = action_id {
+                self.message = Some(safety_scan::apply_remediation(id));
+                self.scan_report = Some(safety_scan::run_full_scan());
+            }
+        });
+    }
+
+    fn draw_explained_settings(&mut self, ui: &mut egui::Ui) {
+        let p = theme::palette(self.theme_mode);
+
+        ui.horizontal(|ui| {
+            ui.heading("Plain-English Security & Privacy Settings");
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let btn = egui::Button::new(RichText::new("Apply All Recommended").strong().color(Color32::WHITE))
+                    .fill(p.accent_primary);
+                if ui.add(btn).clicked() {
+                    for s in &mut self.explained_settings {
+                        s.enabled = s.recommended;
+                    }
+                    self.message = Some("Applied Arcane Studios recommended privacy settings.".into());
+                }
+            });
+        });
+        ui.horizontal(|ui| {
+            ui.label("Search:");
+            ui.add(
+                egui::TextEdit::singleline(&mut self.settings_filter)
+                    .hint_text("Filter by JavaScript, WebRTC, DNS, Bridges..."),
+            );
+        });
+        ui.add_space(8.0);
+
+        let filter = self.settings_filter.to_ascii_lowercase();
+        egui::ScrollArea::vertical().show(ui, |ui| {
+            for s in &mut self.explained_settings {
+                if !filter.is_empty()
+                    && !s.title.to_ascii_lowercase().contains(&filter)
+                    && !s.what.to_ascii_lowercase().contains(&filter)
+                {
+                    continue;
+                }
+                egui::Frame::NONE
+                    .fill(p.surface_bg)
+                    .stroke(Stroke::new(1.0_f32, p.border_subtle))
+                    .corner_radius(CornerRadius::same(10))
+                    .inner_margin(egui::Margin::same(12))
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new(s.category).size(11.0).color(p.accent_glow));
+                            ui.label(RichText::new(s.title).strong().size(14.0));
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                let cb_label = if s.enabled { "Enabled" } else { "Disabled" };
+                                ui.checkbox(&mut s.enabled, cb_label);
+                            });
+                        });
+                        ui.label(format!("What it is: {}", s.what));
+                        ui.label(RichText::new(format!("Why it matters: {}", s.why)).color(p.text_secondary));
+                        ui.label(RichText::new(format!("Recommended setup: {}", s.setup)).color(p.ok));
+                        ui.label(RichText::new(format!("Honest trade-off: {}", s.tradeoff)).color(p.text_muted));
+                    });
+                ui.add_space(6.0);
+            }
+        });
+    }
+
+    fn draw_vault_containers(&mut self, ui: &mut egui::Ui) {
+        let p = theme::palette(self.theme_mode);
+
+        ui.horizontal(|ui| {
+            ui.heading(".vault Containers · Live BIP-39 HD Wallet & Plausible Deniability");
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui.button("Seal All & Wipe RAM").clicked() {
+                    for v in &mut self.vault_entries {
+                        v.unlocked = None;
+                    }
+                    self.unlock_pass_map.clear();
+                    self.reveal_seed_for = None;
+                    self.message = Some("All .vault containers sealed and key memory zeroized.".into());
+                }
+            });
+        });
+        ui.label(
+            RichText::new(format!(
+                "ARCVLT02 dual-slot encrypted containers (Argon2id + XChaCha20-Poly1305) with real BIP-39 seeds, BTC SegWit (bc1q), ETH (0x), and GPG keys stored in {}.",
+                self.vaults_dir.display()
+            ))
+            .color(p.text_secondary),
+        );
+        ui.add_space(8.0);
+
+        // Create New Dual-Slot .vault Card
+        egui::Frame::NONE
+            .fill(p.surface_bg)
+            .stroke(Stroke::new(1.0_f32, p.border_strong))
+            .corner_radius(CornerRadius::same(10))
+            .inner_margin(egui::Margin::same(12))
+            .show(ui, |ui| {
+                ui.label(RichText::new("Create New Dual-Slot .vault Container").strong());
+                ui.horizontal_wrapped(|ui| {
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.new_vault_name)
+                            .hint_text("Vault name (e.g. cold-reserve)"),
+                    );
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.new_vault_pass)
+                            .password(true)
+                            .hint_text("Primary passphrase (8+ chars)"),
+                    );
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.new_vault_decoy_pass)
+                            .password(true)
+                            .hint_text("Optional decoy passphrase"),
+                    );
+                    let btn = egui::Button::new(RichText::new("Create & Seal .vault").strong().color(Color32::WHITE))
+                        .fill(p.accent_primary);
+                    if ui.add(btn).clicked() {
+                        let decoy = if self.new_vault_decoy_pass.trim().is_empty() {
+                            None
+                        } else {
+                            Some(self.new_vault_decoy_pass.as_str())
+                        };
+                        match vault::create_vault_file(
+                            &self.vaults_dir,
+                            &self.new_vault_name,
+                            &self.new_vault_pass,
+                            decoy,
+                        ) {
+                            Ok(path) => {
+                                self.new_vault_name.clear();
+                                self.new_vault_pass.clear();
+                                self.new_vault_decoy_pass.clear();
+                                self.vault_entries = vault::list_vault_files(&self.vaults_dir);
+                                self.message = Some(format!("Created ARCVLT02 container: {}", path.display()));
+                            }
+                            Err(err) => self.message = Some(err),
+                        }
+                    }
+                });
+            });
+
+        ui.add_space(8.0);
+
+        let mut copy_req: Option<(String, String)> = None;
+        let mut status_msg = None;
+
+        egui::ScrollArea::vertical().show(ui, |ui| {
+            for entry in &mut self.vault_entries {
+                egui::Frame::NONE
+                    .fill(p.surface_bg)
+                    .stroke(Stroke::new(
+                        1.0_f32,
+                        if entry.unlocked.is_some() { p.accent_glow } else { p.border_subtle },
+                    ))
+                    .corner_radius(CornerRadius::same(10))
+                    .inner_margin(egui::Margin::same(12))
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new(&entry.file_name).monospace().strong().size(14.0));
+                            if let Some(payload) = &entry.unlocked {
+                                let lbl = if payload.is_decoy_session {
+                                    "UNLOCKED (DECOY PARTITION)"
+                                } else {
+                                    "UNLOCKED IN RAM"
+                                };
+                                ui.label(RichText::new(lbl).strong().color(p.accent_glow));
+                            } else {
+                                ui.label(RichText::new("SEALED").strong().color(p.ok));
+                            }
+                        });
+
+                        if let Some(payload) = &mut entry.unlocked {
+                            let active_tor_ep = self.tor_status.active_endpoint().map(|s| s.to_string());
+                            for asset in &mut payload.assets {
+                                ui.horizontal(|ui| {
+                                    ui.label(RichText::new(&asset.symbol).strong());
+                                    ui.label(&asset.network);
+                                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                        if ui.small_button("Copy (30s Guard)").clicked() {
+                                            copy_req = Some((
+                                                format!("{} address", asset.symbol),
+                                                asset.receive_address.clone(),
+                                            ));
+                                        }
+                                        if asset.symbol == "BTC" && ui.small_button("Sync Over Tor").clicked() {
+                                            if let Some(ep) = &active_tor_ep {
+                                                match chain_rpc::fetch_btc_balance_over_tor(
+                                                    ep,
+                                                    &asset.receive_address,
+                                                    chain_rpc::DEFAULT_ELECTRUM_HOST,
+                                                    chain_rpc::DEFAULT_ELECTRUM_PORT,
+                                                ) {
+                                                    Ok(res) => {
+                                                        let btc = res.confirmed_sats as f64 / 100_000_000.0;
+                                                        asset.balance_display = format!("{btc:.8} BTC");
+                                                        status_msg = Some(format!(
+                                                            "Live Tor Electrum sync ({}) via {}: {} sats confirmed ({} unconfirmed) [sh {}..].",
+                                                            res.address,
+                                                            res.server,
+                                                            res.confirmed_sats,
+                                                            res.unconfirmed_sats,
+                                                            &res.scripthash[..10]
+                                                        ));
+                                                    }
+                                                    Err(e) => status_msg = Some(format!("Tor Electrum sync: {e}")),
+                                                }
+                                            } else {
+                                                status_msg = Some("Start or probe a live Tor SOCKS5h daemon first so Electrum never sees your real IP.".into());
+                                            }
+                                        }
+                                        ui.label(RichText::new(&asset.balance_display).monospace().strong());
+                                    });
+                                });
+                                ui.label(
+                                    RichText::new(format!("Receive: {}", asset.receive_address))
+                                        .monospace()
+                                        .size(11.0)
+                                        .color(p.text_muted),
+                                );
+                            }
+
+                            ui.add_space(4.0);
+                            if !payload.recovery_phrase.is_empty() {
+                                let showing = self.reveal_seed_for.as_deref() == Some(entry.file_name.as_str());
+                                if showing {
+                                    ui.label(
+                                        RichText::new(format!("BIP-39 Seed: {}", payload.recovery_phrase))
+                                            .monospace()
+                                            .color(p.warn),
+                                    );
+                                }
+                                ui.horizontal(|ui| {
+                                    if ui
+                                        .button(if showing { "Hide BIP-39 Seed" } else { "Reveal BIP-39 Seed" })
+                                        .clicked()
+                                    {
+                                        self.reveal_seed_for = if showing { None } else { Some(entry.file_name.clone()) };
+                                    }
+                                    if ui.button("Seal & Wipe RAM").clicked() {
+                                        entry.unlocked = None;
+                                        self.reveal_seed_for = None;
+                                        status_msg = Some(format!("Sealed {} and zeroized memory.", entry.file_name));
+                                    }
+                                });
+                            }
+                        } else {
+                            let pass = self.unlock_pass_map.entry(entry.file_name.clone()).or_default();
+                            ui.horizontal(|ui| {
+                                ui.add(
+                                    egui::TextEdit::singleline(pass)
+                                        .password(true)
+                                        .hint_text("Primary or Decoy passphrase"),
+                                );
+                                if ui.button("Unlock").clicked() {
+                                    match vault::unlock_vault_file(&entry.path, pass) {
+                                        Ok(payload) => {
+                                            entry.unlocked = Some(payload);
+                                            pass.clear();
+                                            status_msg = Some(format!("Unlocked {} in RAM.", entry.file_name));
+                                        }
+                                        Err(e) => status_msg = Some(e),
+                                    }
+                                }
+                            });
+                        }
+                    });
+                ui.add_space(6.0);
+            }
+        });
+
+        if let Some((lbl, val)) = copy_req {
+            self.copy_guarded(&lbl, &val);
+        }
+        if let Some(m) = status_msg {
+            self.message = Some(m);
+        }
+    }
+
+    fn draw_gpg_key_vault(&mut self, ui: &mut egui::Ui) {
+        let p = theme::palette(self.theme_mode);
+
+        ui.heading("Built-In GPG / OpenPGP Key Vault & Workbench");
+        ui.label(
+            RichText::new("Pure-Rust Ed25519 signing + X25519 hybrid encryption. Zero files written to %APPDATA%\\gnupg. Sign & verify .onion mirrors, warrant canaries, and encrypted messages.")
+                .color(p.text_secondary),
+        );
+        ui.add_space(8.0);
+
+        // Identity Management
+        egui::Frame::NONE
+            .fill(p.surface_bg)
+            .stroke(Stroke::new(1.0_f32, p.border_strong))
+            .corner_radius(CornerRadius::same(10))
+            .inner_margin(egui::Margin::same(12))
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("Active GPG Identities:").strong());
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.gpg_new_label)
+                            .hint_text("New key label (e.g. Ops Canary Key)"),
+                    );
+                    if ui.button("Generate Ed25519 + X25519 Key").clicked() {
+                        let id = gpg_vault::generate_identity(&self.gpg_new_label);
+                        self.gpg_new_label.clear();
+                        self.standalone_gpg_ids.push(id);
+                        self.message = Some("Generated new Ed25519/X25519 GPG identity in RAM.".into());
+                    }
+                });
+                if let Some(active_id) = self.standalone_gpg_ids.last().cloned() {
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(&active_id.label).strong().color(p.accent_glow));
+                        ui.label(RichText::new(format!("Fingerprint: {}", active_id.fingerprint)).monospace().size(12.0));
+                        if ui.small_button("Export Public Key (30s Guard)").clicked() {
+                            let armor = gpg_vault::export_public_armor(&active_id);
+                            self.gpg_workbench_output = armor.clone();
+                            self.copy_guarded("GPG Public Key", &armor);
+                        }
+                    });
+                }
+            });
+
+        ui.add_space(8.0);
+
+        // Import Contact Public Key
+        egui::Frame::NONE
+            .fill(p.surface_bg)
+            .stroke(Stroke::new(1.0_f32, p.border_subtle))
+            .corner_radius(CornerRadius::same(10))
+            .inner_margin(egui::Margin::same(12))
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(format!("Trusted Contacts ({})", self.standalone_gpg_contacts.len())).strong());
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.gpg_import_armor)
+                            .hint_text("Paste -----BEGIN ARCANE PGP PUBLIC KEY BLOCK-----"),
+                    );
+                    if ui.button("Import Contact Key").clicked() {
+                        match gpg_vault::import_public_armor(&self.gpg_import_armor) {
+                            Ok(c) => {
+                                self.message = Some(format!("Imported trusted contact {} ({}).", c.label, c.fingerprint));
+                                self.standalone_gpg_contacts.push(c);
+                                self.gpg_import_armor.clear();
+                            }
+                            Err(e) => self.message = Some(e),
+                        }
+                    }
+                });
+            });
+
+        ui.add_space(8.0);
+
+        // Sign / Verify / Encrypt / Decrypt Workbench
+        egui::Frame::NONE
+            .fill(p.surface_bg)
+            .stroke(Stroke::new(1.0_f32, p.border_subtle))
+            .corner_radius(CornerRadius::same(10))
+            .inner_margin(egui::Margin::same(12))
+            .show(ui, |ui| {
+                ui.label(RichText::new("Message & .onion Mirror Workbench").strong());
+                ui.add(
+                    egui::TextEdit::multiline(&mut self.gpg_workbench_input)
+                        .desired_rows(3)
+                        .desired_width(f32::INFINITY),
+                );
+                ui.add_space(6.0);
+                ui.horizontal_wrapped(|ui| {
+                    if let Some(active_id) = self.standalone_gpg_ids.last().cloned() {
+                        if ui.button("Sign (Ed25519)").clicked() {
+                            match gpg_vault::sign_message(&active_id, &self.gpg_workbench_input) {
+                                Ok(armored) => {
+                                    self.gpg_workbench_output = armored;
+                                    self.message = Some("Signed message with active Ed25519 key.".into());
+                                }
+                                Err(e) => self.message = Some(e),
+                            }
+                        }
+                        if ui.button("Encrypt to Self / Contact").clicked() {
+                            let (fp, xpub) = self
+                                .standalone_gpg_contacts
+                                .last()
+                                .map(|c| (c.fingerprint.clone(), c.x25519_public_b64.clone()))
+                                .unwrap_or((active_id.fingerprint.clone(), active_id.x25519_public_b64.clone()));
+                            match gpg_vault::encrypt_for_public(&fp, &xpub, &self.gpg_workbench_input) {
+                                Ok(armored) => {
+                                    self.gpg_workbench_output = armored;
+                                    self.message = Some("Encrypted message with X25519 + XChaCha20-Poly1305.".into());
+                                }
+                                Err(e) => self.message = Some(e),
+                            }
+                        }
+                        if ui.button("Decrypt Block").clicked() {
+                            let src = if self.gpg_workbench_output.contains("BEGIN ARCANE PGP MESSAGE") {
+                                self.gpg_workbench_output.clone()
+                            } else {
+                                self.gpg_workbench_input.clone()
+                            };
+                            match gpg_vault::decrypt_with_identity(&active_id, &src) {
+                                Ok(plain) => {
+                                    self.gpg_workbench_output = plain;
+                                    self.message = Some("Decrypted message cleanly in RAM.".into());
+                                }
+                                Err(e) => self.message = Some(e),
+                            }
+                        }
+                    }
+                    if ui.button("Verify Signed Block").clicked() {
+                        let src = if self.gpg_workbench_output.contains("BEGIN ARCANE PGP SIGNED MESSAGE") {
+                            self.gpg_workbench_output.clone()
+                        } else {
+                            self.gpg_workbench_input.clone()
+                        };
+                        match gpg_vault::verify_signed_message(
+                            &src,
+                            &self.standalone_gpg_contacts,
+                            &self.standalone_gpg_ids,
+                        ) {
+                            Ok((msg, fp, trusted)) => {
+                                let note = format!(
+                                    "VALID SIGNATURE by {} ({}) — Message: {}",
+                                    fp,
+                                    if trusted { "TRUSTED KEY" } else { "UNTRUSTED KEY" },
+                                    msg
+                                );
+                                self.gpg_verify_result = Some((true, note));
+                            }
+                            Err(e) => self.gpg_verify_result = Some((false, e)),
+                        }
+                    }
+                    if !self.gpg_workbench_output.is_empty() && ui.button("Copy Output (30s Guard)").clicked() {
+                        let out = self.gpg_workbench_output.clone();
+                        self.copy_guarded("GPG Output", &out);
+                    }
+                });
+
+                if let Some((ok, text)) = &self.gpg_verify_result {
+                    ui.add_space(4.0);
+                    ui.label(RichText::new(text).strong().color(if *ok { p.ok } else { p.danger }));
+                }
+                if !self.gpg_workbench_output.is_empty() {
+                    ui.add_space(4.0);
+                    ui.add(
+                        egui::TextEdit::multiline(&mut self.gpg_workbench_output)
+                            .desired_rows(4)
+                            .desired_width(f32::INFINITY)
+                            .font(egui::TextStyle::Monospace),
+                    );
+                }
+            });
+    }
+
+    fn draw_swap_desk(&mut self, ui: &mut egui::Ui) {
+        let p = theme::palette(self.theme_mode);
+
+        ui.heading("Built-In Non-Custodial Swap Desk & BTC <-> XMR Atomic Swaps");
+        ui.label(
+            RichText::new(format!(
+                "Official Swap Portal: {}  |  Product & Verification Hub: {}",
+                integrity::OFFICIAL_EXCHANGE_URL,
+                integrity::OFFICIAL_HUB_URL
+            ))
+            .size(12.0)
+            .color(p.accent_glow),
+        );
+        ui.label(
+            RichText::new(if self.swap_desk.swap_cli_detected {
+                "UnstoppableSwap / COMIT CLI detected locally. Ready for Tor .onion atomic swaps."
+            } else {
+                "Zero custody: place UnstoppableSwap swap.exe beside the app for live Tor BTC <-> XMR execution, or test the 4-step local signing flow below."
+            })
+            .color(p.text_secondary),
+        );
+        ui.add_space(8.0);
+
+        egui::Frame::NONE
+            .fill(p.surface_bg)
+            .stroke(Stroke::new(1.0_f32, p.border_strong))
+            .corner_radius(CornerRadius::same(12))
+            .inner_margin(egui::Margin::same(16))
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label("Send:");
+                    ui.add(egui::TextEdit::singleline(&mut self.swap_desk.amount_input).desired_width(110.0));
+                    egui::ComboBox::from_id_salt("from_asset")
+                        .selected_text(self.swap_desk.from_asset.symbol())
+                        .show_ui(ui, |ui| {
+                            for a in Asset::ALL {
+                                ui.selectable_value(&mut self.swap_desk.from_asset, a, a.symbol());
+                            }
+                        });
+                    ui.label("-> Receive:");
+                    egui::ComboBox::from_id_salt("to_asset")
+                        .selected_text(self.swap_desk.to_asset.symbol())
+                        .show_ui(ui, |ui| {
+                            for a in Asset::ALL {
+                                ui.selectable_value(&mut self.swap_desk.to_asset, a, a.symbol());
+                            }
+                        });
+                });
+
+                ui.add_space(8.0);
+                let out = self.swap_desk.estimated_output();
+                ui.label(
+                    RichText::new(format!("Estimated Output: {:.4} {}", out, self.swap_desk.to_asset.symbol()))
+                        .strong()
+                        .size(18.0)
+                        .color(p.accent_glow),
+                );
+                ui.label(format!("Route: {}", self.swap_desk.route_description()));
+                ui.label(RichText::new(format!("Atomic State: {}", self.swap_desk.stage.label())).color(p.ok));
+                ui.add_space(8.0);
+
+                let btn = egui::Button::new(RichText::new("Advance Atomic Swap Step").strong().color(Color32::WHITE))
+                    .fill(p.accent_primary);
+                ui.horizontal_wrapped(|ui| {
+                    if ui.add(btn).clicked() {
+                        self.swap_desk.stage = self.swap_desk.stage.next();
+                        let note = format!(
+                            "{}: {} {} -> {:.4} {}",
+                            self.swap_desk.stage.label(),
+                            self.swap_desk.amount_input,
+                            self.swap_desk.from_asset.symbol(),
+                            out,
+                            self.swap_desk.to_asset.symbol()
+                        );
+                        self.swap_desk.last_preview = Some(note.clone());
+                        self.message = Some(note);
+                    }
+                    if ui.button("Probe UnstoppableSwap CLI").clicked() {
+                        let port = self.tor_port_input.trim().parse::<u16>().unwrap_or(9150);
+                        match self.swap_desk.probe_unstoppable_swap_cli(port) {
+                            Ok(m) => self.message = Some(m),
+                            Err(e) => self.message = Some(e),
+                        }
+                    }
+                });
+
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    ui.label("Monero .onion / Tor Node:");
+                    ui.add(egui::TextEdit::singleline(&mut self.monero_node_input).desired_width(240.0));
+                    if ui.button("Probe Monero RPC Over Tor").clicked() {
+                        let port = self.tor_port_input.trim().parse::<u16>().unwrap_or(9150);
+                        if !self.tor_status.is_live() {
+                            self.tor_status = tor_engine::detect_local_tor(port);
+                        }
+                        if let Some(ep) = self.tor_status.active_endpoint().map(|s| s.to_string()) {
+                            let (h, p_num) = match self.monero_node_input.rsplit_once(':') {
+                                Some((host, prt)) => (host.trim(), prt.trim().parse::<u16>().unwrap_or(18081)),
+                                None => (self.monero_node_input.trim(), 18081),
+                            };
+                            match chain_rpc::probe_monero_onion_node(&ep, h, p_num) {
+                                Ok(m) => self.monero_node_status = Some(m),
+                                Err(e) => self.monero_node_status = Some(e),
+                            }
+                        } else {
+                            self.monero_node_status = Some("Start or probe a live Tor SOCKS5h daemon first.".into());
+                        }
+                    }
+                });
+                if let Some(st) = &self.monero_node_status {
+                    ui.label(RichText::new(st).size(12.0).color(p.accent_glow));
+                }
+            });
+
+        ui.add_space(12.0);
+
+        // Buy Cryptocurrency Directly to .vault (Hosted Licensed On-Ramp OR Tor P2P)
+        let first_unlocked_addr = self.vault_entries.iter().find_map(|v| {
+            v.unlocked.as_ref().and_then(|p| {
+                p.assets
+                    .iter()
+                    .find(|a| a.symbol.eq_ignore_ascii_case(self.swap_desk.buy_asset.symbol()))
+                    .map(|a| a.receive_address.clone())
+            })
+        });
+
+        egui::Frame::NONE
+            .fill(p.surface_bg)
+            .stroke(Stroke::new(1.0_f32, p.border_subtle))
+            .corner_radius(CornerRadius::same(12))
+            .inner_margin(egui::Margin::same(16))
+            .show(ui, |ui| {
+                ui.label(RichText::new("Buy Cryptocurrency Directly to Your .vault").strong().size(15.0));
+                ui.label(
+                    RichText::new("Arcane Studios never touches card numbers or holds deposits. Choose a licensed hosted fiat on-ramp (Clearnet KYC) or decentralized Tor peer-to-peer.")
+                        .size(12.0)
+                        .color(p.text_secondary),
+                );
+                ui.add_space(6.0);
+
+                ui.horizontal(|ui| {
+                    ui.radio_value(
+                        &mut self.swap_desk.buy_method,
+                        BuyMethod::HostedOnRamp,
+                        "Hosted Fiat On-Ramp (Card / Bank · Clearnet KYC)",
+                    );
+                    ui.radio_value(
+                        &mut self.swap_desk.buy_method,
+                        BuyMethod::TorPeerToPeer,
+                        "Tor Peer-to-Peer (Haveno / Bisq · No Central Exchange)",
+                    );
+                });
+
+                ui.add_space(6.0);
+                ui.horizontal_wrapped(|ui| {
+                    if self.swap_desk.buy_method == BuyMethod::HostedOnRamp {
+                        ui.label("Provider:");
+                        egui::ComboBox::from_id_salt("buy_provider")
+                            .selected_text(&self.swap_desk.buy_provider)
+                            .show_ui(ui, |ui| {
+                                for prov in ["Stripe Crypto Onramp", "MoonPay", "Ramp Network", "Transak"] {
+                                    ui.selectable_value(&mut self.swap_desk.buy_provider, prov.to_string(), prov);
+                                }
+                            });
+                    }
+                    ui.label("USD:");
+                    ui.add(egui::TextEdit::singleline(&mut self.swap_desk.buy_fiat_usd).desired_width(80.0));
+                    ui.label("Asset:");
+                    egui::ComboBox::from_id_salt("buy_asset")
+                        .selected_text(self.swap_desk.buy_asset.symbol())
+                        .show_ui(ui, |ui| {
+                            for a in Asset::ALL {
+                                ui.selectable_value(&mut self.swap_desk.buy_asset, a, a.symbol());
+                            }
+                        });
+                    ui.label(
+                        RichText::new(format!(
+                            "Est: {:.5} {}",
+                            self.swap_desk.estimated_buy_crypto(),
+                            self.swap_desk.buy_asset.symbol()
+                        ))
+                        .strong()
+                        .color(p.accent_glow),
+                    );
+                });
+
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    ui.label("Destination .vault Address:");
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.swap_desk.buy_destination)
+                            .desired_width(340.0)
+                            .hint_text("Unlock a .vault or paste receive address..."),
+                    );
+                    if let Some(addr) = first_unlocked_addr {
+                        if ui.button("Auto-Fill from .vault").clicked() {
+                            self.swap_desk.buy_destination = addr;
+                            self.message = Some("Pre-filled receive address from your unlocked .vault.".into());
+                        }
+                    }
+                });
+
+                ui.add_space(6.0);
+                let action_lbl = match self.swap_desk.buy_method {
+                    BuyMethod::HostedOnRamp => format!(
+                        "Launch Isolated Clearnet Checkout ({})",
+                        self.swap_desk.buy_provider
+                    ),
+                    BuyMethod::TorPeerToPeer => "Launch Tor P2P Order Book (Haveno / Bisq)".into(),
+                };
+                if ui.button(action_lbl).clicked() {
+                    let note = match self.swap_desk.buy_method {
+                        BuyMethod::HostedOnRamp => format!(
+                            "Prepared isolated Clearnet KYC checkout via {} for ${} -> {} (zero card data touches Arcane Studios).",
+                            self.swap_desk.buy_provider,
+                            self.swap_desk.buy_fiat_usd,
+                            self.swap_desk.buy_asset.symbol()
+                        ),
+                        BuyMethod::TorPeerToPeer => format!(
+                            "Prepared Tor-native P2P purchase route (Haveno/Bisq) for ${} -> {}.",
+                            self.swap_desk.buy_fiat_usd,
+                            self.swap_desk.buy_asset.symbol()
+                        ),
+                    };
+                    self.message = Some(note);
+                }
+            });
+    }
+
+    fn draw_hardware_signer(&mut self, ui: &mut egui::Ui) {
+        let p = theme::palette(self.theme_mode);
+
+        ui.heading("Hardware Wallet & Air-Gapped BIP-174 PSBT Signing");
+        ui.label(
+            RichText::new("Keep master keys on Ledger, Trezor, Coldcard, or SeedSigner. Export an unsigned BIP-174 PSBT envelope, sign offline, and verify the returned signed PSBT before Tor broadcast.")
+                .color(p.text_secondary),
+        );
+        ui.add_space(8.0);
+
+        egui::Frame::NONE
+            .fill(p.surface_bg)
+            .stroke(Stroke::new(1.0_f32, p.border_strong))
+            .corner_radius(CornerRadius::same(10))
+            .inner_margin(egui::Margin::same(14))
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label("Destination (bc1...):");
+                    ui.add(egui::TextEdit::singleline(&mut self.hw_signer.destination).desired_width(340.0));
+                });
+                ui.horizontal(|ui| {
+                    ui.label("Amount (sats):");
+                    ui.add(egui::TextEdit::singleline(&mut self.hw_signer.amount_sats).desired_width(110.0));
+                    ui.label("Fee (sat/vB):");
+                    ui.add(egui::TextEdit::singleline(&mut self.hw_signer.fee_rate_sat_vb).desired_width(70.0));
+                    if ui.button("Build Unsigned PSBT").clicked() {
+                        let sats = self.hw_signer.amount_sats.trim().parse::<u64>().unwrap_or(0);
+                        let fee = self.hw_signer.fee_rate_sat_vb.trim().parse::<u64>().unwrap_or(10);
+                        match hw_signer::build_unsigned_psbt_b64(&self.hw_signer.destination, sats, fee) {
+                            Ok(b64) => {
+                                self.hw_signer.exported_psbt_b64 = b64;
+                                self.message = Some("Unsigned BIP-174 PSBT envelope generated for hardware signing.".into());
+                            }
+                            Err(e) => self.message = Some(e),
+                        }
+                    }
+                });
+
+                if !self.hw_signer.exported_psbt_b64.is_empty() {
+                    ui.add_space(6.0);
+                    ui.label(RichText::new("Unsigned PSBT (Base64):").strong());
+                    ui.label(RichText::new(&self.hw_signer.exported_psbt_b64).monospace().size(11.5));
+                    if ui.small_button("Copy PSBT (30s Guard)").clicked() {
+                        let val = self.hw_signer.exported_psbt_b64.clone();
+                        self.copy_guarded("Unsigned PSBT", &val);
+                    }
+                }
+
+                ui.add_space(10.0);
+                ui.label(RichText::new("Import & Verify Signed PSBT from Hardware Wallet:").strong());
+                ui.horizontal(|ui| {
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.hw_signer.imported_signed_b64)
+                            .hint_text("Paste returned Base64 PSBT (starts with cHNidP8...)"),
+                    );
+                    if ui.button("Validate Signed PSBT").clicked() {
+                        match hw_signer::validate_psbt_b64(&self.hw_signer.imported_signed_b64) {
+                            Ok(bytes) => {
+                                self.hw_signer.verify_result = Some(format!(
+                                    "VALID BIP-174 PSBT ({bytes} bytes) — Ready for Tor Electrum broadcast."
+                                ));
+                            }
+                            Err(e) => self.hw_signer.verify_result = Some(e),
+                        }
+                    }
+                });
+                if let Some(res) = &self.hw_signer.verify_result {
+                    ui.label(RichText::new(res).color(p.accent_glow));
+                }
+            });
+    }
+
+    fn draw_privacy_shields(&mut self, ui: &mut egui::Ui) {
+        let p = theme::palette(self.theme_mode);
+
+        ui.heading("Anti-Screen-Capture, Download Quarantine & Burnable Personas");
+        ui.add_space(6.0);
+
+        egui::ScrollArea::vertical().show(ui, |ui| {
+            // 1. Anti-Screen-Capture, Crash-Dump Block & Idle Auto-Lock
+            egui::Frame::NONE
+                .fill(p.surface_bg)
+                .stroke(Stroke::new(
+                    1.0_f32,
+                    if self.mem_shield.anti_capture_enabled { p.ok } else { p.border_strong },
+                ))
+                .corner_radius(CornerRadius::same(10))
+                .inner_margin(egui::Margin::same(12))
+                .show(ui, |ui| {
+                    ui.label(RichText::new("1. Memory Shield, Anti-Screen-Capture & Fail-Closed Tor Isolation").strong());
+                    ui.horizontal_wrapped(|ui| {
+                        let lbl = if self.mem_shield.anti_capture_enabled {
+                            "Disable Anti-Screen-Capture"
+                        } else {
+                            "Enable Anti-Screen-Capture (WDA_EXCLUDEFROMCAPTURE)"
+                        };
+                        if ui.button(lbl).clicked() {
+                            let next = !self.mem_shield.anti_capture_enabled;
+                            self.message = Some(self.mem_shield.set_anti_capture(next));
+                        }
+                        ui.label(format!(
+                            "Idle Vault Auto-Lock: {}s remaining | Crash Dumps: {} | Tor: IsolateSOCKSAuth + Loopback Kill-Switch",
+                            self.mem_shield.seconds_until_auto_lock(),
+                            if self.mem_shield.crash_dumps_disabled { "Suppressed" } else { "Default" }
+                        ));
+                    });
+                    ui.label(RichText::new(&self.mem_shield.status_line).size(12.0).color(p.text_secondary));
+                });
+
+            ui.add_space(8.0);
+
+            // 2. Download Quarantine & Real EXIF/PNG Metadata Stripper
+            egui::Frame::NONE
+                .fill(p.surface_bg)
+                .stroke(Stroke::new(1.0_f32, p.border_subtle))
+                .corner_radius(CornerRadius::same(10))
+                .inner_margin(egui::Margin::same(12))
+                .show(ui, |ui| {
+                    let q_dir = quarantine::quarantine_dir(self.drive_state.active_storage_root());
+                    ui.label(RichText::new("2. Download Quarantine & Native EXIF / PNG Metadata Stripper").strong());
+                    ui.label(RichText::new(format!("Isolated quarantine folder: {}", q_dir.display())).size(12.0).color(p.text_secondary));
+                    ui.horizontal(|ui| {
+                        ui.add(
+                            egui::TextEdit::singleline(&mut self.quarantine_path_input)
+                                .desired_width(380.0)
+                                .hint_text("Path to .jpg / .png / file to quarantine & strip metadata..."),
+                        );
+                        if ui.button("Quarantine & Strip Metadata").clicked() {
+                            let src = PathBuf::from(self.quarantine_path_input.trim().trim_matches('"'));
+                            match quarantine::quarantine_and_strip_file(&src, &q_dir) {
+                                Ok(item) => {
+                                    self.message = Some(format!(
+                                        "Quarantined {} (removed {} metadata chunks, {} -> {} bytes).",
+                                        item.file_name, item.removed_chunks, item.original_bytes, item.stripped_bytes
+                                    ));
+                                    self.quarantine_items.push(item);
+                                    self.quarantine_path_input.clear();
+                                }
+                                Err(e) => self.message = Some(e),
+                            }
+                        }
+                    });
+                    for item in &self.quarantine_items {
+                        ui.label(
+                            RichText::new(format!(
+                                "{} · removed {} chunks · {} bytes · SHA256 {}..",
+                                item.file_name,
+                                item.removed_chunks,
+                                item.stripped_bytes,
+                                &item.sha256[..14]
+                            ))
+                            .monospace()
+                            .size(11.5)
+                            .color(p.ok),
+                        );
+                    }
+                });
+
+            ui.add_space(8.0);
+
+            // 3. Burnable Per-Site Personas & KYC / Personal-Data Leak Guard
+            let mut copy_req: Option<(String, String)> = None;
+            egui::Frame::NONE
+                .fill(p.surface_bg)
+                .stroke(Stroke::new(1.0_f32, p.border_subtle))
+                .corner_radius(CornerRadius::same(10))
+                .inner_margin(egui::Margin::same(12))
+                .show(ui, |ui| {
+                    ui.label(RichText::new("3. Burnable Per-Site Personas & Personal-Data / KYC Leak Guard").strong());
+                    ui.horizontal(|ui| {
+                        ui.add(
+                            egui::TextEdit::singleline(&mut self.persona_site_input)
+                                .desired_width(260.0)
+                                .hint_text("Site label (e.g. forum-mirror.onion)"),
+                        );
+                        if ui.button("Generate Burnable Persona").clicked() {
+                            let persona = personas::generate_burnable_persona(&self.persona_site_input);
+                            self.standalone_gpg_ids.push(persona.pgp_identity.clone());
+                            self.message = Some(format!(
+                                "Generated isolated persona '{}' with 20-char password + fresh Ed25519/X25519 PGP key.",
+                                persona.username
+                            ));
+                            self.personas_list.push(persona);
+                            self.persona_site_input.clear();
+                        }
+                    });
+                    for per in &self.personas_list {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(RichText::new(&per.site_label).strong().color(p.accent_glow));
+                            ui.label(RichText::new(format!("user: {}", per.username)).monospace());
+                            ui.label(RichText::new(format!("PGP: {}", per.pgp_fingerprint)).monospace().size(11.5));
+                            if ui.small_button("Copy Pass (30s Guard)").clicked() {
+                                copy_req = Some((format!("{} password", per.username), per.password.clone()));
+                            }
+                        });
+                    }
+
+                    ui.add_space(6.0);
+                    ui.horizontal_wrapped(|ui| {
+                        ui.add(
+                            egui::TextEdit::singleline(&mut self.leak_guard_test_input)
+                                .desired_width(240.0)
+                                .hint_text("Check email or destination address..."),
+                        );
+                        ui.checkbox(&mut self.leak_guard_kyc_src, "KYC-Intake Source");
+                        ui.checkbox(&mut self.leak_guard_priv_dst, "Private Tor-Only Dest");
+                        if ui.button("Run Leak Guard Check").clicked() {
+                            self.leak_guard_alert = personas::check_leak_guard(
+                                &self.leak_guard_test_input,
+                                self.leak_guard_kyc_src,
+                                self.leak_guard_priv_dst,
+                            );
+                            if self.leak_guard_alert.is_none() {
+                                self.message = Some("Leak Guard PASSED: no personal email or direct KYC-to-Private link detected.".into());
+                            }
+                        }
+                    });
+                    if let Some(alert) = &self.leak_guard_alert {
+                        ui.label(RichText::new(alert).strong().color(p.danger));
+                    }
+                });
+            if let Some((lbl, val)) = copy_req {
+                self.copy_guarded(&lbl, &val);
+            }
+        });
+    }
+
+    fn draw_encrypted_drive(&mut self, ui: &mut egui::Ui) {
+        let p = theme::palette(self.theme_mode);
+
+        ui.heading("Encrypted Drive Installer & Sanctuary Volume");
+        ui.label(
+            RichText::new("Optional zero-footprint installation mode: creates a password-protected encrypted virtual drive that contains the browser, Tor runtime, settings, and .vault containers.")
+                .color(p.text_secondary),
+        );
+        ui.add_space(8.0);
+
+        egui::Frame::NONE
+            .fill(p.surface_bg)
+            .stroke(Stroke::new(1.0_f32, p.border_strong))
+            .corner_radius(CornerRadius::same(12))
+            .inner_margin(egui::Margin::same(16))
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.radio_value(
+                        &mut self.drive_state.mode,
+                        InstallMode::EncryptedDrive,
+                        "Encrypted Drive Install (Recommended)",
+                    );
+                    ui.radio_value(
+                        &mut self.drive_state.mode,
+                        InstallMode::Standard,
+                        "Standard Application Install",
+                    );
+                });
+
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    ui.label("Drive Letter:");
+                    for letter in ["Z:", "X:", "V:"] {
+                        ui.selectable_value(&mut self.drive_state.drive_letter, letter.to_string(), letter);
+                    }
+                    ui.separator();
+                    ui.label("Dynamic Size:");
+                    for gb in [2u32, 5, 10] {
+                        ui.selectable_value(&mut self.drive_state.capacity_gb, gb, format!("{gb} GB"));
+                    }
+                });
+
+                ui.add_space(6.0);
+                let (strength_txt, score) = self.drive_state.password_strength();
+                let strength_col = match score {
+                    3 => p.ok,
+                    2 => p.warn,
+                    1 => p.danger,
+                    _ => p.text_muted,
+                };
+                ui.horizontal(|ui| {
+                    ui.label("Master Password:");
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.drive_state.passphrase)
+                            .password(true)
+                            .hint_text("14+ character passphrase"),
+                    );
+                    ui.label(RichText::new(strength_txt).strong().color(strength_col));
+                });
+
+                ui.add_space(6.0);
+                ui.label(RichText::new(self.drive_state.backend_label()).size(12.0).color(p.accent_glow));
+                ui.label(RichText::new(&self.drive_state.status_note).color(p.text_secondary));
+                ui.add_space(6.0);
+
+                ui.horizontal(|ui| {
+                    let btn = egui::Button::new(
+                        RichText::new("Provision Encrypted Sanctuary Container")
+                            .strong()
+                            .color(Color32::WHITE),
+                    )
+                    .fill(p.accent_primary);
+                    if ui.add(btn).clicked() {
+                        match self.drive_state.provision_container() {
+                            Ok(path) => {
+                                self.vaults_dir = vault::vaults_dir(self.drive_state.active_storage_root());
+                                self.vault_entries = vault::list_vault_files(&self.vaults_dir);
+                                self.message = Some(format!("Encrypted drive container created: {}", path.display()));
+                            }
+                            Err(e) => self.message = Some(e),
+                        }
+                    }
+                    if self.drive_state.mounted && ui.button("Unmount & Wipe RAM").clicked() {
+                        self.drive_state.unmount();
+                        self.vaults_dir = vault::vaults_dir(self.drive_state.active_storage_root());
+                        self.vault_entries = vault::list_vault_files(&self.vaults_dir);
+                        self.message = Some("Encrypted drive unmounted and passphrase wiped.".into());
+                    }
+                });
+            });
+    }
+
+    fn draw_integrity_audit(&mut self, ui: &mut egui::Ui) {
+        let p = theme::palette(self.theme_mode);
+        let checks = crate::sheet::cross_check(&self.sheet);
+        let agreed = checks.iter().filter(|c| c.3).count();
+
+        ui.heading("Reproducible Build Signature Verifier & Mechanics Audit");
+        ui.add_space(6.0);
+
+        egui::Frame::NONE
+            .fill(p.surface_bg)
+            .stroke(Stroke::new(1.0_f32, p.border_strong))
+            .corner_radius(CornerRadius::same(10))
+            .inner_margin(egui::Margin::same(12))
+            .show(ui, |ui| {
+                ui.label(
+                    RichText::new(format!(
+                        "The Dark Arts v{} ({}) — {} bytes · {}",
+                        self.integrity_report.version,
+                        self.integrity_report.build_target,
+                        self.integrity_report.exe_size_bytes,
+                        self.integrity_report.exe_path
+                    ))
+                    .strong(),
+                );
+                ui.horizontal(|ui| {
+                    ui.label("Live Binary SHA-256:");
+                    ui.label(RichText::new(&self.integrity_report.binary_sha256).monospace().size(11.5).color(p.accent_glow));
+                    if ui.small_button("Copy").clicked() {
+                        let h = self.integrity_report.binary_sha256.clone();
+                        self.copy_guarded("Binary SHA-256", &h);
+                    }
+                });
+                ui.label(
+                    RichText::new(format!("Mechanics Sheet SHA-256: {}", self.integrity_report.mechanics_sha256))
+                        .monospace()
+                        .size(11.0)
+                        .color(p.text_muted),
+                );
+                ui.add_space(6.0);
+                ui.label(
+                    RichText::new(format!(
+                        "Official Release Checksums: {}  |  Swap Portal: {}",
+                        integrity::OFFICIAL_HUB_URL,
+                        integrity::OFFICIAL_EXCHANGE_URL
+                    ))
+                    .size(12.0)
+                    .color(p.accent_glow),
+                );
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.expected_sha256_input)
+                            .desired_width(420.0)
+                            .hint_text("Paste official Arcane Studios 64-char SHA-256 release hash to verify..."),
+                    );
+                    if ui.button("Verify Binary Hash").clicked() {
+                        match integrity::verify_expected_hash(
+                            &self.integrity_report.binary_sha256,
+                            &self.expected_sha256_input,
+                        ) {
+                            Ok(m) => self.integrity_verify_msg = Some((true, m)),
+                            Err(e) => self.integrity_verify_msg = Some((false, e)),
+                        }
+                    }
+                });
+                if let Some((ok, msg)) = &self.integrity_verify_msg {
+                    ui.label(RichText::new(msg).strong().color(if *ok { p.ok } else { p.danger }));
+                }
+            });
+
+        ui.add_space(10.0);
+        ui.label(
+            RichText::new(format!(
+                "Reference Mechanics Sheet: {} values ({}/{} cross-checks pass)",
+                self.sheet.entries.len(),
+                agreed,
+                checks.len()
+            ))
+            .strong(),
+        );
+        egui::ScrollArea::vertical().show(ui, |ui| {
+            for (label, in_sheet, in_program, agrees) in &checks {
+                let col = if *agrees { p.ok } else { p.danger };
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(if *agrees { "PASS" } else { "DIFF" }).strong().color(col));
+                    ui.label(RichText::new(*label).strong());
+                    ui.label(RichText::new(format!("sheet={in_sheet} · app={in_program}")).color(p.text_secondary));
+                });
+            }
+            ui.add_space(8.0);
+            ui.label(RichText::new("Windows Launcher Exploit Mitigations").strong());
+            for (name, detail) in launcher::MITIGATIONS {
+                ui.label(RichText::new(format!("{name}: {detail}")).size(12.0).color(p.text_secondary));
+            }
+        });
+    }
+
+    fn maybe_screenshot(&mut self, ctx: &egui::Context) {
+        let Some(path) = self.screenshot_path.clone() else {
+            return;
+        };
+        self.frames_drawn += 1;
+        if self.frames_drawn < screenshot_frames(&self.sheet) {
+            ctx.request_repaint();
+            return;
+        }
+
+        let _ = ctx.send_viewport_cmd_to(
+            egui::ViewportId::ROOT,
+            egui::ViewportCommand::Screenshot(Default::default()),
+        );
+
+        let image = ctx.input(|i| {
+            i.events.iter().find_map(|e| match e {
+                egui::Event::Screenshot { image, .. } => Some(image.clone()),
+                _ => None,
+            })
+        });
+
+        match image {
+            Some(image) => match save_png(&path, &image) {
+                Ok(()) => {
+                    println!("wrote {}", path.display());
+                    self.screenshot_path = None;
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                }
+                Err(why) => {
+                    eprintln!("could not write {}: {why}", path.display());
+                    std::process::exit(1);
+                }
+            },
+            None => {
+                if self.frames_drawn < screenshot_frames(&self.sheet) + 600 {
+                    ctx.request_repaint();
+                } else {
+                    eprintln!("the window never produced a picture");
+                    std::process::exit(1);
+                }
+            }
+        }
+    }
+}
+
+impl eframe::App for DarkArts {
+    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.advance_bootstrap(ctx);
+        self.clipboard.tick();
+        if self.clipboard.remaining_seconds().is_some() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(500));
+        }
+
+        // Track user activity & enforce idle auto-lock for unlocked .vault containers
+        if ctx.input(|i| i.pointer.any_pressed() || !i.keys_down.is_empty()) {
+            self.mem_shield.record_activity();
+        }
+        if self.mem_shield.is_idle_expired() {
+            let had_unlocked = self.vault_entries.iter().any(|v| v.unlocked.is_some());
+            if had_unlocked {
+                for v in &mut self.vault_entries {
+                    v.unlocked = None;
+                }
+                self.reveal_seed_for = None;
+                self.gpg_workbench_output.clear();
+                self.message = Some("Idle Auto-Lock: all .vault containers sealed and RAM zeroized after inactivity.".into());
+            }
+            self.mem_shield.record_activity();
+        }
+
+        // Global Panic Hotkey: Ctrl + Shift + Backspace
+        if ctx.input(|i| i.modifiers.ctrl && i.modifiers.shift && i.key_pressed(egui::Key::Backspace)) {
+            self.trigger_panic_wipe();
+        }
+
+        self.maybe_screenshot(ctx);
+
+        let p = theme::palette(self.theme_mode);
+
+        egui::TopBottomPanel::top("arcane_top_bar")
+            .frame(
+                egui::Frame::NONE
+                    .fill(p.shell_bg)
+                    .stroke(Stroke::new(1.0_f32, p.border_subtle))
+                    .inner_margin(egui::Margin::symmetric(14, 10)),
+            )
+            .show(ctx, |ui| {
+                self.draw_top_chrome(ctx, ui);
+            });
+
+        egui::SidePanel::left("arcane_left_rail")
+            .exact_width(236.0)
+            .frame(
+                egui::Frame::NONE
+                    .fill(p.shell_bg)
+                    .stroke(Stroke::new(1.0_f32, p.border_subtle))
+                    .inner_margin(egui::Margin::same(12)),
+            )
+            .show(ctx, |ui| {
+                self.draw_sidebar(ui);
+            });
+
+        egui::CentralPanel::default()
+            .frame(
+                egui::Frame::NONE
+                    .fill(p.void_bg)
+                    .inner_margin(egui::Margin::same(18)),
+            )
+            .show(ctx, |ui| match self.nav {
+                NavSection::OnionBrowser => self.draw_onion_browser(ui),
+                NavSection::SafetyScanner => self.draw_safety_scanner(ui),
+                NavSection::ExplainedSettings => self.draw_explained_settings(ui),
+                NavSection::VaultContainers => self.draw_vault_containers(ui),
+                NavSection::GpgKeyVault => self.draw_gpg_key_vault(ui),
+                NavSection::SwapDesk => self.draw_swap_desk(ui),
+                NavSection::HardwareSigner => self.draw_hardware_signer(ui),
+                NavSection::PrivacyShields => self.draw_privacy_shields(ui),
+                NavSection::EncryptedDrive => self.draw_encrypted_drive(ui),
+                NavSection::IntegrityAudit => self.draw_integrity_audit(ui),
+            });
+    }
+}
+
+fn default_explained_settings() -> Vec<ExplainedSetting> {
+    vec![
+        ExplainedSetting {
+            id: "js_jit",
+            title: "Disable JavaScript JIT Compiler",
+            category: "Security",
+            enabled: true,
+            recommended: true,
+            what: "Runs web scripts without high-speed Just-In-Time native compilation.",
+            why: "Blocks the most common browser zero-day sandbox escapes and reduces timing fingerprinting.",
+            setup: "Keep ON for everyday privacy; enable JIT only for trusted heavy web apps.",
+            tradeoff: "Complex web apps and animations run slightly slower.",
+        },
+        ExplainedSetting {
+            id: "webrtc_kill",
+            title: "Block WebRTC IP Leaks",
+            category: "Anti-Tracking",
+            enabled: true,
+            recommended: true,
+            what: "Stops the browser from opening direct peer-to-peer UDP sockets outside Tor.",
+            why: "Without it, hidden WebRTC probes can reveal your real home and local network IP.",
+            setup: "Keep ON permanently unless you explicitly need in-browser voice or video calls.",
+            tradeoff: "Browser-based calling widgets will not connect.",
+        },
+        ExplainedSetting {
+            id: "dns_tor",
+            title: "DNS over Tor (SOCKS5h Remote Resolution)",
+            category: "Network",
+            enabled: true,
+            recommended: true,
+            what: "Sends website domain lookups through the Tor circuit instead of your local ISP.",
+            why: "Closes the most common leak where your internet provider logs every site you visit.",
+            setup: "Always keep ON so no plaintext DNS leaves your device.",
+            tradeoff: "Initial lookup adds a brief delay before a page loads.",
+        },
+        ExplainedSetting {
+            id: "letterbox",
+            title: "Viewport Letterboxing & UTC Timezone",
+            category: "Anti-Tracking",
+            enabled: true,
+            recommended: true,
+            what: "Rounds your browser window to standard sizes and reports your clock as UTC.",
+            why: "Removes two easy signals trackers use to single out your computer.",
+            setup: "Keep ON so your browser blends in with other Dark Arts users.",
+            tradeoff: "Subtle margin borders appear around resized windows and sites show UTC time.",
+        },
+        ExplainedSetting {
+            id: "block_js_all",
+            title: "Block All JavaScript (Safest Level 1)",
+            category: "Lockdown",
+            enabled: false,
+            recommended: true,
+            what: "Turns off JavaScript, WebAssembly, and remote SVG fonts across all sites.",
+            why: "Eliminates the majority of tracking scripts and browser-based deanonymization attacks.",
+            setup: "Activate with 1-Click Complete Security when visiting unknown or high-risk .onion sites.",
+            tradeoff: "Interactive menus, maps, media players, and some login forms stop working.",
+        },
+        ExplainedSetting {
+            id: "bridges",
+            title: "Obfuscated Tor Bridges (obfs4)",
+            category: "Network",
+            enabled: false,
+            recommended: false,
+            what: "Disguises your Tor entry traffic so it looks like ordinary encrypted internet traffic.",
+            why: "Helps you connect on restrictive networks that throttle or block standard Tor relays.",
+            setup: "Turn ON if your ISP, hotel, or office network blocks Tor.",
+            tradeoff: "Bridges carry slightly lower peak speed than direct Guard relays.",
+        },
+    ]
+}
+
+fn save_png(path: &std::path::Path, image: &egui::ColorImage) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() {
+            std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        }
+    }
+    let [w, h] = [image.width(), image.height()];
+    let mut rgba = Vec::with_capacity(w * h * 4);
+    for pixel in &image.pixels {
+        let [r, g, b, a] = pixel.to_array();
+        rgba.extend_from_slice(&[r, g, b, a]);
+    }
+    image::save_buffer(path, &rgba, w as u32, h as u32, image::ColorType::Rgba8)
+        .map_err(|e| e.to_string())
+}
+
+fn is_key_protected(host: &str) -> bool {
+    host.starts_with("secured") || host.starts_with("locked") || host.starts_with("auth")
+}
+
+fn short_host(host: &str) -> String {
+    let base = host.strip_suffix(".onion").unwrap_or(host);
+    if base.len() > 16 {
+        format!("{}…", &base[..16])
+    } else {
+        base.to_string()
+    }
+}

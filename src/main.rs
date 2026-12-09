@@ -1,0 +1,106 @@
+//! The Dark Arts — a private browser shell.
+//!
+//! Rebuilds the safety and security behaviour of the reference program: four
+//! security levels with their real rules, the hardening baseline, per-site
+//! circuit isolation, and handling of `.onion` addresses.
+//!
+//! It does not ship or start any anonymity daemon, so it never joins a real
+//! network. Everything it shows about routes is generated locally and labelled
+//! as a stand-in.
+
+mod app;
+mod chain_rpc;
+mod clipboard_guard;
+mod encrypted_drive;
+mod gpg_vault;
+mod hw_signer;
+mod integrity;
+#[allow(dead_code)]
+mod launcher;
+#[allow(dead_code)]
+mod levels;
+mod live_browser;
+mod mem_shield;
+#[allow(dead_code)]
+mod onion;
+mod personas;
+mod phishing_shield;
+#[allow(dead_code)]
+mod prefs;
+mod quarantine;
+mod safety_scan;
+#[allow(dead_code)]
+mod sheet;
+mod swap_desk;
+mod theme;
+mod tor_engine;
+mod vault;
+mod wallet_hd;
+
+use std::path::PathBuf;
+
+fn usage() -> &'static str {
+    "The Dark Arts
+
+Usage: the-dark-arts [--screenshot <file.png>]
+
+  --screenshot <file.png>   Draw about 120 frames with the window un-focused,
+                            write a PNG of the window to <file.png>, then exit.
+  -h, --help                Show this message."
+}
+
+fn main() -> eframe::Result<()> {
+    let mut screenshot: Option<PathBuf> = None;
+
+    let mut args = std::env::args().skip(1);
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--screenshot" => match args.next() {
+                Some(path) => screenshot = Some(PathBuf::from(path)),
+                None => {
+                    eprintln!("error: --screenshot needs a file path\n\n{}", usage());
+                    std::process::exit(2);
+                }
+            },
+            "-h" | "--help" => {
+                println!("{}", usage());
+                return Ok(());
+            }
+            other => {
+                eprintln!("error: unknown argument {other:?}\n\n{}", usage());
+                std::process::exit(2);
+            }
+        }
+    }
+
+    let sheet = sheet::load();
+    let width = sheet.number("rebuild", "window width", 1380.0) as f32;
+    let height = sheet.number("rebuild", "window height", 880.0) as f32;
+
+    let mut viewport = egui::ViewportBuilder::default()
+        .with_title("The Dark Arts")
+        .with_inner_size([width, height])
+        .with_min_inner_size([900.0, 600.0])
+        .with_visible(true);
+
+    if screenshot.is_some() {
+        // Open without stealing focus, and stay behind other windows so the
+        // picture can be taken without disturbing whoever is working.
+        viewport = viewport.with_active(false);
+        #[cfg(target_os = "windows")]
+        {
+            viewport = viewport.with_window_level(egui::WindowLevel::AlwaysOnBottom);
+        }
+    }
+
+    let options = eframe::NativeOptions {
+        viewport,
+        ..Default::default()
+    };
+
+    eframe::run_native(
+        "The Dark Arts",
+        options,
+        Box::new(move |cc| Ok(Box::new(app::DarkArts::new(cc, screenshot)))),
+    )
+}

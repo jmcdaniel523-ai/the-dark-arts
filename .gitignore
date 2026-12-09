@@ -1,0 +1,14 @@
+/target/
+/dist/
+/vaults/
+/sanctuary/
+/tor-data/
+/quarantine/
+*.vault
+*.vaultfs
+*.vault.tmp
+*.png
+*.jpg
+*.ico
+.env
+.env.*
