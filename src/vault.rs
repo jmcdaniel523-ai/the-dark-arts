@@ -111,6 +111,11 @@ pub fn list_vault_files(dir: &Path) -> Vec<VaultEntry> {
     entries
 }
 
+const MAX_M_COST_KIB: u32 = 524_288; // 512 MiB cap against DoS/OOM
+const MIN_M_COST_KIB: u32 = 8_192;
+const MAX_T_COST: u32 = 10;
+const MAX_P_COST: u32 = 16;
+
 fn derive_key(
     passphrase: &[u8],
     salt: &[u8; 32],
@@ -118,6 +123,12 @@ fn derive_key(
     t_cost: u32,
     p_cost: u32,
 ) -> Result<Zeroizing<[u8; 32]>, String> {
+    if !(MIN_M_COST_KIB..=MAX_M_COST_KIB).contains(&m_cost)
+        || !(1..=MAX_T_COST).contains(&t_cost)
+        || !(1..=MAX_P_COST).contains(&p_cost)
+    {
+        return Err("Refusing out-of-bounds Argon2id parameters.".into());
+    }
     let params = Params::new(m_cost, t_cost, p_cost, Some(32))
         .map_err(|e| format!("Invalid Argon2id parameters: {e}"))?;
     let argon2 = Argon2::new(Algorithm::Argon2id, Version::V0x13, params);
@@ -228,8 +239,8 @@ pub fn encrypt_dual_slot_bytes(
     primary_pass: &str,
     decoy: Option<(&VaultPayload, &str)>,
 ) -> Result<Vec<u8>, String> {
-    let slot0 = encrypt_fixed_slot(primary, primary_pass)?;
-    let slot1 = match decoy {
+    let real_slot = encrypt_fixed_slot(primary, primary_pass)?;
+    let other_slot = match decoy {
         Some((decoy_payload, decoy_pass)) => {
             if decoy_pass == primary_pass {
                 return Err("Decoy passphrase must differ from primary passphrase.".into());
@@ -237,11 +248,24 @@ pub fn encrypt_dual_slot_bytes(
             encrypt_fixed_slot(decoy_payload, decoy_pass)?
         }
         None => {
-            // Indistinguishable cryptographic noise so observers cannot detect decoy presence.
+            // Write identical Argon2id cost header + random salt/nonce/ciphertext
+            // so an observer cannot distinguish a noise slot from a real decoy slot.
             let mut noise = vec![0u8; SLOT_HEADER_LEN + SLOT_BODY_MAX];
             OsRng.fill_bytes(&mut noise);
+            noise[0..4].copy_from_slice(&DEFAULT_M_COST_KIB.to_le_bytes());
+            noise[4..8].copy_from_slice(&DEFAULT_T_COST.to_le_bytes());
+            noise[8..12].copy_from_slice(&DEFAULT_P_COST.to_le_bytes());
             noise
         }
+    };
+
+    // Randomize slot order (0 or 1) so unlocking slot 1 never proves slot 0 holds a real vault.
+    let mut coin = [0u8; 1];
+    OsRng.fill_bytes(&mut coin);
+    let (slot0, slot1) = if coin[0] & 1 == 0 {
+        (real_slot, other_slot)
+    } else {
+        (other_slot, real_slot)
     };
 
     let mut out = Vec::with_capacity(10 + slot0.len() + slot1.len());
@@ -270,9 +294,8 @@ pub fn decrypt_vault_bytes(bytes: &[u8], passphrase: &str) -> Result<VaultPayloa
         if let Ok(p) = decrypt_fixed_slot(slot0, passphrase) {
             return Ok(p);
         }
-        if let Ok(mut d) = decrypt_fixed_slot(slot1, passphrase) {
-            d.is_decoy_session = true;
-            return Ok(d);
+        if let Ok(p) = decrypt_fixed_slot(slot1, passphrase) {
+            return Ok(p);
         }
         return Err("Wrong passphrase or tampered .vault file.".into());
     }
@@ -369,6 +392,12 @@ pub fn create_vault_file(
 
     fs::create_dir_all(dir).map_err(|e| format!("Could not create vaults folder: {e}"))?;
     let path = dir.join(format!("{clean}.vault"));
+    if path.exists() {
+        return Err(format!(
+            "Refusing to overwrite existing vault '{}'. Choose a new vault name.",
+            path.display()
+        ));
+    }
 
     let has_decoy = decoy_passphrase.is_some_and(|d| !d.trim().is_empty());
     let primary = build_fresh_payload(&clean, has_decoy, false)?;
@@ -426,8 +455,11 @@ mod tests {
         assert_eq!(d.recovery_phrase, decoy.recovery_phrase);
         assert_ne!(d.recovery_phrase, p.recovery_phrase);
 
-        // Tampering with slot 0 header breaks primary authentication
-        bytes[20] ^= 0xFF;
+        // Tampering with both slot headers breaks authentication regardless of random slot order
+        let slot_len = SLOT_HEADER_LEN + SLOT_BODY_MAX;
+        bytes[25] ^= 0xFF;
+        bytes[10 + slot_len + 15] ^= 0xFF;
         assert!(decrypt_vault_bytes(&bytes, "primary-secret-pass").is_err());
+        assert!(decrypt_vault_bytes(&bytes, "decoy-secret-pass").is_err());
     }
 }

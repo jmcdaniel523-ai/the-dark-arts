@@ -207,14 +207,24 @@ pub fn verify_signed_message(
     vk.verify(env.message.as_bytes(), &sig)
         .map_err(|_| "SIGNATURE INVALID: message was tampered with or key does not match.".to_string())?;
 
-    let known_trusted = contacts
+    // Never trust env.signer_fingerprint; derive fingerprint from verified key or trusted store.
+    let trusted_contact = contacts
         .iter()
-        .any(|c| c.trusted && c.ed25519_public_b64 == env.ed25519_public_b64)
-        || own_ids
-            .iter()
-            .any(|i| i.ed25519_public_b64 == env.ed25519_public_b64);
+        .find(|c| c.trusted && c.ed25519_public_b64 == env.ed25519_public_b64);
+    let own_match = own_ids
+        .iter()
+        .find(|i| i.ed25519_public_b64 == env.ed25519_public_b64);
 
-    Ok((env.message, env.signer_fingerprint, known_trusted))
+    let (verified_fp, known_trusted) = if let Some(c) = trusted_contact {
+        (c.fingerprint.clone(), true)
+    } else if let Some(i) = own_match {
+        (i.fingerprint.clone(), true)
+    } else {
+        // Compute unverified key fingerprint directly from the Ed25519 pubkey bytes.
+        (fingerprint_from_pubs(&pk_arr, &pk_arr), false)
+    };
+
+    Ok((env.message, verified_fp, known_trusted))
 }
 
 pub fn encrypt_for_public(

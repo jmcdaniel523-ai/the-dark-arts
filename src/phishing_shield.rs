@@ -239,19 +239,20 @@ pub fn verify_onion_mirror_proof(
     let (signed_text, signer_fp, trusted) =
         gpg_vault::verify_signed_message(signed_block, contacts, own_ids)?;
 
+    if !trusted {
+        return Err(format!(
+            "UNTRUSTED SIGNER BLOCKED: Signature by {signer_fp} is valid mathematically, but this key is NOT in your trusted GPG keyring. Import and verify the site's official public key first."
+        ));
+    }
+
     if !signed_text.to_ascii_lowercase().contains(&host) {
         return Err(format!(
             "FAKE MIRROR WARNING: Signature by {signer_fp} is valid, but '{host}' is NOT listed inside the signed mirror proof!"
         ));
     }
 
-    let trust_note = if trusted {
-        "TRUSTED KEY"
-    } else {
-        "UNTRUSTED KEY — verify fingerprint out-of-band"
-    };
     Ok(format!(
-        "AUTHENTIC .ONION CONFIRMED: '{host}' appears inside valid signed mirror proof by {signer_fp} ({trust_note})."
+        "AUTHENTIC .ONION CONFIRMED: '{host}' appears inside valid signed mirror proof by trusted key {signer_fp}."
     ))
 }
 

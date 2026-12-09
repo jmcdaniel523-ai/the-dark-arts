@@ -119,11 +119,17 @@ pub fn quarantine_and_strip_file(src_path: &Path, q_dir: &Path) -> Result<Quaran
     };
 
     fs::create_dir_all(q_dir).map_err(|e| format!("Could not create quarantine dir: {e}"))?;
-    let dst = q_dir.join(format!("clean_{name}"));
+    let prefix = if lower.ends_with(".jpg") || lower.ends_with(".jpeg") || lower.ends_with(".png") {
+        "stripped_"
+    } else {
+        "quarantined_"
+    };
+    let out_name = format!("{prefix}{name}");
+    let dst = q_dir.join(&out_name);
     fs::write(&dst, &clean).map_err(|e| format!("Could not write quarantined file: {e}"))?;
 
     Ok(QuarantineItem {
-        file_name: format!("clean_{name}"),
+        file_name: out_name,
         original_bytes: raw.len(),
         stripped_bytes: clean.len(),
         removed_chunks,

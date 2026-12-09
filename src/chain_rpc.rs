@@ -77,7 +77,7 @@ pub fn fetch_btc_balance_over_tor(
         .map_err(|e| format!("Electrum write failed: {e}"))?;
     let _ = tls.flush();
 
-    let mut reader = BufReader::new(tls);
+    let mut reader = BufReader::new(tls.take(65_536));
     let mut line = String::new();
     reader
         .read_line(&mut line)
@@ -123,7 +123,7 @@ pub fn probe_monero_onion_node(
         .write_all(req.as_bytes())
         .map_err(|e| format!("Monero RPC write failed: {e}"))?;
     let mut raw = Vec::new();
-    let _ = stream.read_to_end(&mut raw);
+    let _ = stream.take(65_536).read_to_end(&mut raw);
     let txt = String::from_utf8_lossy(&raw);
     let json_body = txt.split_once("\r\n\r\n").map(|(_, b)| b).unwrap_or(&txt);
     let val: serde_json::Value =
