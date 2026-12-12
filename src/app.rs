@@ -169,6 +169,11 @@ pub struct DarkArts {
     expected_sha256_input: String,
     integrity_verify_msg: Option<(bool, String)>,
 
+    // Mandatory First-Launch Legal Agreement Gate (EULA / Non-Custodial Disclaimer)
+    eula_flag_path: PathBuf,
+    eula_accepted: bool,
+    eula_checkbox: bool,
+
     // Screenshot automation
     screenshot_path: Option<PathBuf>,
     frames_drawn: u32,
@@ -182,6 +187,11 @@ impl DarkArts {
         let drive_state = EncryptedDriveState::default();
         let vaults_dir = vault::vaults_dir(drive_state.active_storage_root());
         let vault_entries = vault::list_vault_files(&vaults_dir);
+        let eula_flag_path = vaults_dir
+            .parent()
+            .map(|p| p.join("eula_accepted_v1.flag"))
+            .unwrap_or_else(|| PathBuf::from("eula_accepted_v1.flag"));
+        let eula_accepted = screenshot_path.is_some() || eula_flag_path.exists();
         let tor_status = TorDaemonStatus::OfflineStandIn {
             detail: "Click 'Probe Local Tor / Arti' to verify a live SOCKS5h daemon on 127.0.0.1:9150 or 9050.".into(),
         };
@@ -251,6 +261,9 @@ impl DarkArts {
             integrity_report: integrity::inspect_current_binary(),
             expected_sha256_input: String::new(),
             integrity_verify_msg: None,
+            eula_flag_path,
+            eula_accepted,
+            eula_checkbox: false,
             screenshot_path,
             frames_drawn: 0,
         };
@@ -2367,6 +2380,72 @@ impl eframe::App for DarkArts {
         self.maybe_screenshot(ctx);
 
         let p = theme::palette(self.theme_mode);
+
+        // Mandatory First-Launch Legal Agreement Gate before any browser/wallet feature runs
+        if !self.eula_accepted {
+            egui::CentralPanel::default()
+                .frame(egui::Frame::NONE.fill(p.shell_bg).inner_margin(egui::Margin::same(24)))
+                .show(ctx, |ui| {
+                    ui.vertical_centered(|ui| {
+                        ui.heading(
+                            RichText::new("THE DARK ARTS — REQUIRED LEGAL AGREEMENT BEFORE USE")
+                                .color(p.accent_glow)
+                                .size(20.0),
+                        );
+                        ui.label(
+                            RichText::new("Review and accept the Terms of Service, Non-Custodial Disclaimer, SLA, and Privacy Policy before running The Dark Arts.")
+                                .color(p.text_secondary),
+                        );
+                    });
+                    ui.add_space(12.0);
+                    egui::Frame::NONE
+                        .fill(p.surface_bg)
+                        .stroke(Stroke::new(1.0_f32, p.border_strong))
+                        .corner_radius(CornerRadius::same(10))
+                        .inner_margin(egui::Margin::same(16))
+                        .show(ui, |ui| {
+                            egui::ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
+                                ui.label(RichText::new("1. Non-Custodial Software Only").strong());
+                                ui.label("The Dark Arts is a local, client-side desktop application. Arcane Studios never holds, controls, pools, or accesses your private keys, BIP-39 recovery phrases, .vault passphrases, PGP keys, or digital assets, and is not a bank, custodian, exchange, or money transmitter.");
+                                ui.add_space(6.0);
+                                ui.label(RichText::new("2. Lawful Use & Sanctions Warranty").strong());
+                                ui.label("You agree to use The Dark Arts strictly for lawful privacy protection, research, cybersecurity, and self-custody in compliance with all applicable laws, tax obligations, and U.S. OFAC sanctions. Illegal activity, fraud, extortion, or malware distribution is strictly prohibited.");
+                                ui.add_space(6.0);
+                                ui.label(RichText::new("3. Zero-Telemetry Privacy Policy").strong());
+                                ui.label("This desktop client collects zero telemetry, zero browsing history, zero .onion URLs, and zero wallet or PGP data. All vaults stay strictly on your local disk. Third-party fiat on-ramps and P2P protocols operate independently under their own terms and KYC/AML policies.");
+                                ui.add_space(6.0);
+                                ui.label(RichText::new("4. Service Level Agreement (SLA) & Alpha Risk").strong());
+                                ui.label("Apprentice Core (AGPLv3) is provided AS IS without warranty. Provider does not control Tor network latency, blockchain fees, or third-party RPC/swap availability, and has zero technical ability to recover lost .vault passphrases or seeds. Always verify SHA-256 digests and PGP signatures (Fingerprint: 14B4 9E7F 2B5B D916 08A1 D179 93CC 6A3C 5F74 CEF9) and test on Testnet first.");
+                                ui.add_space(6.0);
+                                ui.label(RichText::new("5. Limitation of Liability").strong());
+                                ui.label("Full Terms of Service, SLA, Privacy Policy, and Export Notice are published at https://darkartscrypto.com and https://darkarts.exchange. By clicking I Agree below, you accept all published terms.");
+                            });
+                            ui.add_space(12.0);
+                            ui.checkbox(
+                                &mut self.eula_checkbox,
+                                "I have read and agree to the Terms of Service, Non-Custodial Disclaimer, SLA, and Privacy Policy, and confirm lawful use.",
+                            );
+                            ui.add_space(10.0);
+                            ui.horizontal(|ui| {
+                                if ui.button("Decline & Exit").clicked() {
+                                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                                }
+                                ui.add_space(12.0);
+                                if ui
+                                    .add_enabled(
+                                        self.eula_checkbox,
+                                        egui::Button::new("I Agree — Enter The Dark Arts"),
+                                    )
+                                    .clicked()
+                                {
+                                    let _ = std::fs::write(&self.eula_flag_path, "accepted_v1\n");
+                                    self.eula_accepted = true;
+                                }
+                            });
+                        });
+                });
+            return;
+        }
 
         egui::TopBottomPanel::top("arcane_top_bar")
             .frame(
