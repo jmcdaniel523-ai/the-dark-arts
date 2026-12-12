@@ -1,0 +1,2 @@
+7f517342f90cb33012e0c95702007ce5377e7e41638fce6037caa7babd30f298  the-dark-arts.exe
+99aebb94465213768f0aaf8d208c6cfabffb3532063cc2774211e61a8139ed7f  TheDarkArts-v0.1.0-alpha-Windows-x64.zip

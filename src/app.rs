@@ -34,6 +34,7 @@ use crate::safety_scan::{self, CheckStatus, ScanReport};
 use crate::swap_desk::{Asset, BuyMethod, SwapDeskState};
 use crate::theme::{self, ThemeMode};
 use crate::tor_engine::{self, ManagedTorProcess, TorDaemonStatus};
+use crate::tor_search::{self, SearchEngine, SearchResult};
 use crate::vault::{self, VaultEntry};
 
 /// Checked against `app/mechanics.json` at startup and in unit tests.
@@ -89,6 +90,10 @@ pub struct DarkArts {
     managed_tor: ManagedTorProcess,
     live_page: Option<LivePage>,
     live_page_error: Option<String>,
+    search_query: String,
+    search_engine: SearchEngine,
+    search_results: Vec<SearchResult>,
+    search_error: Option<String>,
     monero_node_input: String,
     monero_node_status: Option<String>,
     sheet: crate::sheet::Sheet,
@@ -187,11 +192,15 @@ impl DarkArts {
             panic_triggered: false,
             stage: Stage::Connected,
             bootstrap_percent: 100,
-            tor_port_input: "9150".into(),
+            tor_port_input: "9155".into(),
             tor_status,
             managed_tor: ManagedTorProcess::default(),
             live_page: None,
             live_page_error: None,
+            search_query: String::new(),
+            search_engine: SearchEngine::AhmiaOnion,
+            search_results: Vec::new(),
+            search_error: None,
             monero_node_input: "node.moneroworld.com:18089".into(),
             monero_node_status: None,
             sheet: crate::sheet::load(),
@@ -255,7 +264,7 @@ impl DarkArts {
         if self.stage != Stage::Connecting {
             return;
         }
-        if self.frames_drawn % 4 == 0 {
+        if self.frames_drawn.is_multiple_of(4) {
             self.bootstrap_percent = (self.bootstrap_percent + 7).min(100);
         }
         if self.bootstrap_percent >= 100 {
@@ -273,12 +282,15 @@ impl DarkArts {
         let middles = self.middles();
         for tab in &mut self.tabs {
             tab.circuit = Circuit::build_with(
-                &tab.address.first_party().to_string(),
+                tab.address.first_party(),
                 tab.address.is_onion(),
                 middles,
             );
         }
         self.history.clear();
+        self.search_query.clear();
+        self.search_results.clear();
+        self.search_error = None;
         self.message = Some("New Identity active: circuits rebuilt and volatile session cleared.".into());
     }
 
@@ -302,6 +314,9 @@ impl DarkArts {
         self.managed_tor.stop();
         self.live_page = None;
         self.live_page_error = None;
+        self.search_query.clear();
+        self.search_results.clear();
+        self.search_error = None;
         self.clipboard.clear_now();
         self.nav = NavSection::OnionBrowser;
         self.message = Some(
@@ -341,6 +356,12 @@ impl DarkArts {
 
     fn navigate(&mut self, input: &str) {
         self.panic_triggered = false;
+        if tor_search::looks_like_search_query(input) {
+            self.search_query = input.trim().to_string();
+            self.nav = NavSection::OnionBrowser;
+            self.run_tor_search();
+            return;
+        }
         match Address::parse(input) {
             Ok(address) => {
                 let first_party = address.first_party().to_string();
@@ -378,6 +399,37 @@ impl DarkArts {
         match self.clipboard.copy_sensitive(label, value) {
             Ok(()) => self.message = Some(self.clipboard.status_line.clone()),
             Err(e) => self.message = Some(e),
+        }
+    }
+
+    fn run_tor_search(&mut self) {
+        let port = self.tor_port_input.trim().parse::<u16>().unwrap_or(9155);
+        if self.search_engine != SearchEngine::VerifiedDirectory && !self.tor_status.is_live() {
+            self.tor_status = tor_engine::detect_local_tor(port);
+        }
+        let ep = self.tor_status.active_endpoint().map(|s| s.to_string());
+        let query = self.search_query.clone();
+        match tor_search::execute_search(
+            self.search_engine,
+            ep.as_deref(),
+            &query,
+            &self.pinned_onions,
+        ) {
+            Ok(results) => {
+                self.search_error = None;
+                let n = results.len();
+                self.search_results = results;
+                self.message = Some(format!(
+                    "Tor Search ({}) returned {} result(s) for '{}' with live Phishing Shield checks.",
+                    self.search_engine.label(),
+                    n,
+                    query.trim()
+                ));
+            }
+            Err(e) => {
+                self.search_results.clear();
+                self.search_error = Some(e);
+            }
         }
     }
 
@@ -495,7 +547,7 @@ impl DarkArts {
             let resp = ui.add_sized(
                 [bar_width, 28.0],
                 egui::TextEdit::singleline(&mut self.address_bar)
-                    .hint_text("Enter a 56-char .onion v3 address or HTTPS URL..."),
+                    .hint_text("Search Tor .onion sites or enter a 56-char .onion v3 / HTTPS URL..."),
             );
             if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                 let target = self.address_bar.clone();
@@ -660,6 +712,113 @@ impl DarkArts {
                         .size(12.0)
                         .color(if self.tor_status.is_live() { p.ok } else { p.text_secondary }),
                 );
+            });
+
+        ui.add_space(8.0);
+
+        // Built-In Zero-JavaScript Tor .onion Site Search
+        egui::Frame::NONE
+            .fill(p.surface_bg)
+            .stroke(Stroke::new(1.0_f32, p.accent_primary))
+            .corner_radius(CornerRadius::same(10))
+            .inner_margin(egui::Margin::same(12))
+            .show(ui, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(RichText::new("Tor .onion Site Search:").strong().color(p.accent_glow));
+                    let search_resp = ui.add(
+                        egui::TextEdit::singleline(&mut self.search_query)
+                            .desired_width(300.0)
+                            .hint_text("Search hidden .onion sites (e.g. monero, pgp, news, directory)..."),
+                    );
+                    egui::ComboBox::from_id_salt("tor_search_engine_combo")
+                        .selected_text(self.search_engine.label())
+                        .show_ui(ui, |ui| {
+                            ui.selectable_value(
+                                &mut self.search_engine,
+                                SearchEngine::AhmiaOnion,
+                                SearchEngine::AhmiaOnion.label(),
+                            );
+                            ui.selectable_value(
+                                &mut self.search_engine,
+                                SearchEngine::DuckDuckGoOnion,
+                                SearchEngine::DuckDuckGoOnion.label(),
+                            );
+                            ui.selectable_value(
+                                &mut self.search_engine,
+                                SearchEngine::VerifiedDirectory,
+                                SearchEngine::VerifiedDirectory.label(),
+                            );
+                        });
+                    if ui.button("Search Over Tor").clicked()
+                        || (search_resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)))
+                    {
+                        self.run_tor_search();
+                    }
+                    if !self.search_results.is_empty() && ui.small_button("Clear Results").clicked() {
+                        self.search_results.clear();
+                        self.search_error = None;
+                    }
+                });
+                ui.label(
+                    RichText::new("Zero-JS SOCKS5h search · RAM-only (wiped on Panic Key) · Every result screened by Onion Phishing Shield")
+                        .size(11.5)
+                        .color(p.text_muted),
+                );
+                if let Some(err) = &self.search_error {
+                    ui.add_space(4.0);
+                    ui.label(RichText::new(err).size(12.0).color(p.warn));
+                }
+                if !self.search_results.is_empty() {
+                    ui.add_space(6.0);
+                    let mut open_url: Option<String> = None;
+                    let mut pin_item: Option<(String, String)> = None;
+                    egui::ScrollArea::vertical()
+                        .id_salt("tor_search_results_scroll")
+                        .max_height(220.0)
+                        .show(ui, |ui| {
+                            for res in &self.search_results {
+                                let v_col = match res.shield.verdict {
+                                    ShieldVerdict::VerifiedPinned => p.ok,
+                                    ShieldVerdict::ValidOnionV3 => p.accent_glow,
+                                    ShieldVerdict::Suspicious => p.warn,
+                                    ShieldVerdict::BlockedDanger => p.danger,
+                                };
+                                egui::Frame::NONE
+                                    .fill(p.elevated_bg)
+                                    .stroke(Stroke::new(1.0_f32, p.border_subtle))
+                                    .corner_radius(CornerRadius::same(8))
+                                    .inner_margin(egui::Margin::same(8))
+                                    .show(ui, |ui| {
+                                        ui.horizontal_wrapped(|ui| {
+                                            ui.label(RichText::new(res.shield.verdict.label()).strong().size(11.0).color(v_col));
+                                            ui.label(RichText::new(&res.title).strong().size(13.0));
+                                            if ui.small_button("Open Over Tor").clicked() {
+                                                open_url = Some(res.url.clone());
+                                            }
+                                            if res.shield.verdict == ShieldVerdict::ValidOnionV3
+                                                && ui.small_button("Pin").clicked()
+                                            {
+                                                pin_item = Some((res.title.clone(), phishing_shield::extract_host(&res.url)));
+                                            }
+                                        });
+                                        ui.label(RichText::new(&res.url).monospace().size(11.0).color(p.text_muted));
+                                        ui.label(RichText::new(&res.snippet).size(12.0).color(p.text_secondary));
+                                    });
+                                ui.add_space(4.0);
+                            }
+                        });
+                    if let Some(target_url) = open_url {
+                        self.address_bar = target_url.clone();
+                        self.navigate(&target_url);
+                        self.fetch_live_page(&target_url);
+                    }
+                    if let Some((lbl, host)) = pin_item {
+                        if !host.is_empty() && !self.pinned_onions.iter().any(|x| x.host.eq_ignore_ascii_case(&host)) {
+                            self.pinned_onions.push(PinnedOnion { label: lbl, host: host.clone() });
+                            self.message = Some(format!("Pinned {host} to your trusted directory."));
+                        }
+                    }
+                }
             });
 
         if let Some(err) = &self.live_page_error {
@@ -1630,9 +1789,9 @@ impl DarkArts {
     fn draw_hardware_signer(&mut self, ui: &mut egui::Ui) {
         let p = theme::palette(self.theme_mode);
 
-        ui.heading("Hardware Wallet & Air-Gapped BIP-174 PSBT Signing");
+        ui.heading("v0.2 Audited rust-bitcoin BIP-174 PSBT & SegWit Signer");
         ui.label(
-            RichText::new("Keep master keys on Ledger, Trezor, Coldcard, or SeedSigner. Export an unsigned BIP-174 PSBT envelope, sign offline, and verify the returned signed PSBT before Tor broadcast.")
+            RichText::new("Defaults to Bitcoin Testnet for safety. Build spec-compliant BIP-174 PSBTs for hardware wallets (Coldcard, SeedSigner, Ledger, Trezor) or sign P2WPKH offline using your unlocked .vault mnemonic and broadcast strictly over Tor Electrum.")
                 .color(p.text_secondary),
         );
         ui.add_space(8.0);
@@ -1644,7 +1803,26 @@ impl DarkArts {
             .inner_margin(egui::Margin::same(14))
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
-                    ui.label("Destination (bc1...):");
+                    ui.label("Network:");
+                    ui.selectable_value(&mut self.hw_signer.network, crate::btc_tx::BtcNetwork::Testnet, "Testnet (Safe Default)");
+                    ui.selectable_value(&mut self.hw_signer.network, crate::btc_tx::BtcNetwork::Signet, "Signet");
+                    ui.checkbox(&mut self.hw_signer.mainnet_opt_in, "Enable Mainnet");
+                    if self.hw_signer.mainnet_opt_in {
+                        ui.selectable_value(&mut self.hw_signer.network, crate::btc_tx::BtcNetwork::Mainnet, "Mainnet");
+                    } else if self.hw_signer.network == crate::btc_tx::BtcNetwork::Mainnet {
+                        self.hw_signer.network = crate::btc_tx::BtcNetwork::Testnet;
+                    }
+                });
+                ui.horizontal(|ui| {
+                    ui.label("UTXO TXID:");
+                    ui.add(egui::TextEdit::singleline(&mut self.hw_signer.utxo_txid).desired_width(340.0));
+                    ui.label("Vout:");
+                    ui.add(egui::TextEdit::singleline(&mut self.hw_signer.utxo_vout).desired_width(40.0));
+                    ui.label("UTXO Sats:");
+                    ui.add(egui::TextEdit::singleline(&mut self.hw_signer.utxo_value_sats).desired_width(90.0));
+                });
+                ui.horizontal(|ui| {
+                    ui.label("Destination (tb1.../bc1...):");
                     ui.add(egui::TextEdit::singleline(&mut self.hw_signer.destination).desired_width(340.0));
                 });
                 ui.horizontal(|ui| {
@@ -1652,27 +1830,96 @@ impl DarkArts {
                     ui.add(egui::TextEdit::singleline(&mut self.hw_signer.amount_sats).desired_width(110.0));
                     ui.label("Fee (sat/vB):");
                     ui.add(egui::TextEdit::singleline(&mut self.hw_signer.fee_rate_sat_vb).desired_width(70.0));
-                    if ui.button("Build Unsigned PSBT").clicked() {
+                    if ui.button("Build & Sign BIP-174 PSBT").clicked() {
                         let sats = self.hw_signer.amount_sats.trim().parse::<u64>().unwrap_or(0);
-                        let fee = self.hw_signer.fee_rate_sat_vb.trim().parse::<u64>().unwrap_or(10);
-                        match hw_signer::build_unsigned_psbt_b64(&self.hw_signer.destination, sats, fee) {
-                            Ok(b64) => {
-                                self.hw_signer.exported_psbt_b64 = b64;
-                                self.message = Some("Unsigned BIP-174 PSBT envelope generated for hardware signing.".into());
+                        let fee = self.hw_signer.fee_rate_sat_vb.trim().parse::<u64>().unwrap_or(5);
+                        let vout = self.hw_signer.utxo_vout.trim().parse::<u32>().unwrap_or(0);
+                        let utxo_val = self.hw_signer.utxo_value_sats.trim().parse::<u64>().unwrap_or(0);
+                        let mnemonic_opt: Option<String> = self
+                            .vault_entries
+                            .iter()
+                            .find_map(|v| v.unlocked.as_ref())
+                            .map(|p| p.recovery_phrase.clone());
+                        if let Some(mnemonic) = mnemonic_opt {
+                            let utxos = vec![crate::btc_tx::UtxoInput {
+                                txid_hex: self.hw_signer.utxo_txid.clone(),
+                                vout,
+                                value_sats: utxo_val,
+                                address_index: 0,
+                            }];
+                            match crate::btc_tx::sign_p2wpkh_psbt_and_finalize(
+                                &mnemonic,
+                                self.hw_signer.network,
+                                &utxos,
+                                &self.hw_signer.destination,
+                                sats,
+                                fee,
+                            ) {
+                                Ok(pkg) => {
+                                    self.hw_signer.exported_psbt_b64 = pkg.psbt_base64;
+                                    self.hw_signer.signed_tx_hex = pkg.raw_tx_hex;
+                                    self.hw_signer.signed_txid = pkg.txid.clone();
+                                    self.message = Some(format!(
+                                        "Signed P2WPKH tx {} ({} vB, fee {} sats, change {} sats).",
+                                        pkg.txid, pkg.vbytes, pkg.fee_sats, pkg.change_sats
+                                    ));
+                                }
+                                Err(e) => self.message = Some(e),
                             }
-                            Err(e) => self.message = Some(e),
+                        } else {
+                            match hw_signer::build_unsigned_psbt_b64(&self.hw_signer.destination, sats, fee) {
+                                Ok(b64) => {
+                                    self.hw_signer.exported_psbt_b64 = b64;
+                                    self.message = Some("Unlock .vault for full rust-bitcoin signing; generated unsigned PSBT envelope.".into());
+                                }
+                                Err(e) => self.message = Some(e),
+                            }
                         }
                     }
                 });
 
                 if !self.hw_signer.exported_psbt_b64.is_empty() {
                     ui.add_space(6.0);
-                    ui.label(RichText::new("Unsigned PSBT (Base64):").strong());
-                    ui.label(RichText::new(&self.hw_signer.exported_psbt_b64).monospace().size(11.5));
-                    if ui.small_button("Copy PSBT (30s Guard)").clicked() {
-                        let val = self.hw_signer.exported_psbt_b64.clone();
-                        self.copy_guarded("Unsigned PSBT", &val);
-                    }
+                    ui.label(RichText::new("BIP-174 PSBT (Base64):").strong());
+                    ui.label(RichText::new(&self.hw_signer.exported_psbt_b64).monospace().size(11.0));
+                    ui.horizontal(|ui| {
+                        if ui.small_button("Copy PSBT (30s Guard)").clicked() {
+                            let val = self.hw_signer.exported_psbt_b64.clone();
+                            self.copy_guarded("BIP-174 PSBT", &val);
+                        }
+                        if !self.hw_signer.signed_tx_hex.is_empty()
+                            && ui.small_button("Broadcast Raw Tx via Tor Electrum").clicked()
+                        {
+                            let host = if self.hw_signer.network == crate::btc_tx::BtcNetwork::Mainnet {
+                                "electrum.blockstream.info"
+                            } else {
+                                "testnet.aranguren.org"
+                            };
+                            let port = if self.hw_signer.network == crate::btc_tx::BtcNetwork::Mainnet {
+                                50002
+                            } else {
+                                51002
+                            };
+                            match crate::chain_rpc::broadcast_raw_tx_over_tor(
+                                &self.tor_port_input,
+                                host,
+                                port,
+                                &self.hw_signer.signed_tx_hex,
+                            ) {
+                                Ok(txid) => {
+                                    self.hw_signer.broadcast_status =
+                                        Some(format!("Broadcast succeeded via Tor Electrum! TXID: {txid}"));
+                                }
+                                Err(e) => {
+                                    self.hw_signer.broadcast_status = Some(format!("Broadcast error: {e}"));
+                                }
+                            }
+                        }
+                    });
+                }
+
+                if let Some(bstatus) = &self.hw_signer.broadcast_status {
+                    ui.label(RichText::new(bstatus).color(p.accent_glow));
                 }
 
                 ui.add_space(10.0);
@@ -1684,10 +1931,8 @@ impl DarkArts {
                     );
                     if ui.button("Validate Signed PSBT").clicked() {
                         match hw_signer::validate_psbt_b64(&self.hw_signer.imported_signed_b64) {
-                            Ok(bytes) => {
-                                self.hw_signer.verify_result = Some(format!(
-                                    "VALID BIP-174 PSBT ({bytes} bytes) — Ready for Tor Electrum broadcast."
-                                ));
+                            Ok(summary) => {
+                                self.hw_signer.verify_result = Some(summary);
                             }
                             Err(e) => self.hw_signer.verify_result = Some(e),
                         }
@@ -2053,7 +2298,7 @@ impl DarkArts {
             return;
         }
 
-        let _ = ctx.send_viewport_cmd_to(
+        ctx.send_viewport_cmd_to(
             egui::ViewportId::ROOT,
             egui::ViewportCommand::Screenshot(Default::default()),
         );

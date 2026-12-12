@@ -12,3 +12,6 @@
 *.ico
 .env
 .env.*
+
+dist-release/
+*.zip

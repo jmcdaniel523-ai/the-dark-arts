@@ -47,12 +47,24 @@ pub struct PinnedOnion {
 pub fn default_pinned_directory() -> Vec<PinnedOnion> {
     vec![
         PinnedOnion {
+            label: "Ahmia Official Onion Search".into(),
+            host: "juhanurmihxlp77nkq76byazcldy2hlmovfu2epvl5ankdibsot4csyd.onion".into(),
+        },
+        PinnedOnion {
             label: "DuckDuckGo Official Onion".into(),
             host: "duckduckgogg42xjoc72x3sjasowoarfbgcmvfimaftt6twagswzczad.onion".into(),
         },
         PinnedOnion {
             label: "Tor Project Official Onion".into(),
             host: "2gzyxa5ihm7nsggfxnu52rck2vv4rvmdlkiu3zzui5du4xyclen53wid.onion".into(),
+        },
+        PinnedOnion {
+            label: "Daunt Onion Directory".into(),
+            host: "dauntdatakit2xi4usevwp3pajyppsgsrbzkfqyrp6ufsdwrnm6g5tqd.onion".into(),
+        },
+        PinnedOnion {
+            label: "Dread Forum Official Onion".into(),
+            host: "dreadytofatroptsdj6io7l3xptbet6onoyno2yv7jicoxknyazubrad.onion".into(),
         },
     ]
 }
@@ -287,7 +299,7 @@ mod tests {
             "https://duckduckgogg42xjoc72x3sjasowoarfbgcmvfimaftt6twagswzczad.onion/",
             &signed,
             &[],
-            &[site_key.clone()]
+            std::slice::from_ref(&site_key)
         )
         .is_ok());
 

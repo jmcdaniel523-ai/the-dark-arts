@@ -9,6 +9,8 @@
 //! as a stand-in.
 
 mod app;
+#[allow(dead_code)]
+mod btc_tx;
 mod chain_rpc;
 mod clipboard_guard;
 mod encrypted_drive;
@@ -34,6 +36,7 @@ mod sheet;
 mod swap_desk;
 mod theme;
 mod tor_engine;
+mod tor_search;
 mod vault;
 mod wallet_hd;
 

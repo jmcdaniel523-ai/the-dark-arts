@@ -49,9 +49,9 @@ pub fn derive_from_mnemonic(phrase: &str, passphrase: &str) -> Result<DerivedWal
         .parse()
         .map_err(|e| format!("BIP-44 path error: {e}"))?;
 
-    let btc_xprv = XPrv::derive_from_path(seed.as_ref(), &btc_path)
+    let btc_xprv = XPrv::derive_from_path(&seed[..], &btc_path)
         .map_err(|e| format!("BIP-84 derivation failed: {e}"))?;
-    let eth_xprv = XPrv::derive_from_path(seed.as_ref(), &eth_path)
+    let eth_xprv = XPrv::derive_from_path(&seed[..], &eth_path)
         .map_err(|e| format!("BIP-44 derivation failed: {e}"))?;
 
     let btc_bytes = Zeroizing::new(btc_xprv.private_key().to_bytes());
@@ -63,7 +63,7 @@ pub fn derive_from_mnemonic(phrase: &str, passphrase: &str) -> Result<DerivedWal
     // Separate domain-isolated Ed25519 identity key (not a Monero spend key).
     let mut h = Sha256::new();
     h.update(b"arcane-ed25519-identity-v1");
-    h.update(seed.as_ref());
+    h.update(&seed[..]);
     let mut id_bytes = Zeroizing::new([0u8; 32]);
     id_bytes.copy_from_slice(&h.finalize());
     let ed25519_identity_pub = derive_ed25519_pub(&id_bytes);

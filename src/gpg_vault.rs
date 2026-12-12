@@ -353,7 +353,7 @@ mod tests {
         assert_eq!(contact.fingerprint, alice.fingerprint);
 
         let signed = sign_message(&alice, "Verified .onion mirror: arcane7x.onion").expect("sign");
-        let (msg, fp, trusted) = verify_signed_message(&signed, &[contact.clone()], &[]).expect("verify");
+        let (msg, fp, trusted) = verify_signed_message(&signed, std::slice::from_ref(&contact), &[]).expect("verify");
         assert_eq!(msg, "Verified .onion mirror: arcane7x.onion");
         assert_eq!(fp, alice.fingerprint);
         assert!(trusted);

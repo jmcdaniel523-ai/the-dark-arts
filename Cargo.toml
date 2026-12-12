@@ -1,6 +1,6 @@
 [package]
 name = "the-dark-arts"
-version = "0.1.0"
+version = "0.2.0-dev"
 edition = "2021"
 description = "A private browser shell that rebuilds the safety and security behaviour of its reference program, including handling of .onion addresses."
 
@@ -27,6 +27,7 @@ base64 = "0.22"
 arboard = "3.4"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 webpki-roots = "0.26"
+bitcoin = { version = "0.32", features = ["secp-recovery", "rand-std", "base64"] }
 
 [profile.release]
 opt-level = 2

@@ -107,6 +107,50 @@ pub fn fetch_btc_balance_over_tor(
     })
 }
 
+/// Broadcast a finalized raw Bitcoin transaction hex strictly over Tor SOCKS5h -> Electrum TLS.
+pub fn broadcast_raw_tx_over_tor(
+    proxy_endpoint: &str,
+    electrum_host: &str,
+    electrum_port: u16,
+    raw_tx_hex: &str,
+) -> Result<String, String> {
+    let hex_clean = raw_tx_hex.trim();
+    if hex_clean.len() < 120 || !hex_clean.chars().all(|c| c.is_ascii_hexdigit()) {
+        return Err("Invalid raw transaction hex payload.".into());
+    }
+
+    let tcp = tor_engine::connect_socks5h(proxy_endpoint, electrum_host, electrum_port)?;
+    let mut roots = rustls::RootCertStore::empty();
+    roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+    let cfg = rustls::ClientConfig::builder()
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    let server_name = rustls::pki_types::ServerName::try_from(electrum_host.to_string())
+        .map_err(|_| "Invalid Electrum hostname.".to_string())?;
+    let conn = rustls::ClientConnection::new(Arc::new(cfg), server_name)
+        .map_err(|e| format!("TLS init error: {e}"))?;
+    let mut tls = rustls::StreamOwned::new(conn, tcp);
+
+    let req = format!(
+        "{{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"blockchain.transaction.broadcast\",\"params\":[\"{hex_clean}\"]}}\n"
+    );
+    tls.write_all(req.as_bytes())
+        .map_err(|e| format!("Electrum broadcast write failed: {e}"))?;
+
+    let mut reader = BufReader::new(tls.take(16_384));
+    let mut line = String::new();
+    reader
+        .read_line(&mut line)
+        .map_err(|e| format!("Electrum broadcast read failed: {e}"))?;
+
+    let val: serde_json::Value =
+        serde_json::from_str(line.trim()).map_err(|e| format!("Invalid Electrum JSON: {e}"))?;
+    if let Some(txid) = val.get("result").and_then(|v| v.as_str()) {
+        return Ok(txid.to_string());
+    }
+    Err(format!("Electrum broadcast rejected: {}", line.trim()))
+}
+
 /// Probe a Monero `.onion` RPC daemon (`get_info`) over Tor SOCKS5h.
 pub fn probe_monero_onion_node(
     proxy_endpoint: &str,

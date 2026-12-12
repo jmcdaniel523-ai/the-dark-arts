@@ -71,11 +71,7 @@ impl ScanReport {
                 CheckStatus::NotApplicable => {}
             }
         }
-        let score_percent = if scorable == 0 {
-            100
-        } else {
-            ((passed * 100) / scorable) as u8
-        };
+        let score_percent = (passed * 100).checked_div(scorable).unwrap_or(100) as u8;
         Self {
             checks,
             score_percent,
