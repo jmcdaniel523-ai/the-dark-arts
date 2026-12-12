@@ -30,6 +30,8 @@ mod personas;
 mod phishing_shield;
 #[allow(dead_code)]
 mod prefs;
+#[allow(dead_code)]
+mod pro_features;
 mod quarantine;
 mod safety_scan;
 #[allow(dead_code)]
