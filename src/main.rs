@@ -8,6 +8,7 @@
 //! network. Everything it shows about routes is generated locally and labelled
 //! as a stand-in.
 
+mod advanced_config;
 mod app;
 #[allow(dead_code)]
 mod btc_tx;
@@ -35,6 +36,7 @@ mod safety_scan;
 mod sheet;
 mod swap_desk;
 mod theme;
+mod walkthrough;
 mod tor_engine;
 mod tor_search;
 mod vault;

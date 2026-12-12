@@ -56,6 +56,8 @@ enum NavSection {
     PrivacyShields,
     EncryptedDrive,
     IntegrityAudit,
+    AdvancedSettings,
+    Walkthrough,
 }
 
 struct Tab {
@@ -174,6 +176,12 @@ pub struct DarkArts {
     eula_accepted: bool,
     eula_checkbox: bool,
 
+    // Advanced Settings Customizer & Interactive Walkthrough Academy
+    adv_config: crate::advanced_config::AdvancedConfig,
+    adv_config_path: PathBuf,
+    walkthrough_module_idx: usize,
+    walkthrough_completed: std::collections::HashSet<String>,
+
     // Screenshot automation
     screenshot_path: Option<PathBuf>,
     frames_drawn: u32,
@@ -192,6 +200,11 @@ impl DarkArts {
             .map(|p| p.join("eula_accepted_v1.flag"))
             .unwrap_or_else(|| PathBuf::from("eula_accepted_v1.flag"));
         let eula_accepted = screenshot_path.is_some() || eula_flag_path.exists();
+        let adv_config_path = vaults_dir
+            .parent()
+            .map(|p| p.join("advanced_settings.json"))
+            .unwrap_or_else(|| PathBuf::from("advanced_settings.json"));
+        let adv_config = crate::advanced_config::AdvancedConfig::load_or_default(&adv_config_path);
         let tor_status = TorDaemonStatus::OfflineStandIn {
             detail: "Click 'Probe Local Tor / Arti' to verify a live SOCKS5h daemon on 127.0.0.1:9150 or 9050.".into(),
         };
@@ -264,6 +277,10 @@ impl DarkArts {
             eula_flag_path,
             eula_accepted,
             eula_checkbox: false,
+            adv_config,
+            adv_config_path,
+            walkthrough_module_idx: 0,
+            walkthrough_completed: std::collections::HashSet::new(),
             screenshot_path,
             frames_drawn: 0,
         };
@@ -622,6 +639,8 @@ impl DarkArts {
         };
         self.nav_button(ui, NavSection::SafetyScanner, &scan_suffix);
         self.nav_button(ui, NavSection::ExplainedSettings, "Explained Settings");
+        self.nav_button(ui, NavSection::AdvancedSettings, "Advanced Settings");
+        self.nav_button(ui, NavSection::Walkthrough, "Security & Crypto Academy");
         self.nav_button(ui, NavSection::PrivacyShields, "Personas, Quarantine & Anti-Cap");
 
         ui.add_space(8.0);
@@ -2301,6 +2320,195 @@ impl DarkArts {
         });
     }
 
+    fn draw_advanced_settings(&mut self, ui: &mut egui::Ui) {
+        let p = theme::palette(self.theme_mode);
+        ui.heading("Advanced Settings Customizer");
+        ui.label(
+            RichText::new("Customize Tor bridges, loopback SOCKS5h ports, Argon2id vault strength, clipboard/idle timers, and Bitcoin/Monero endpoints with built-in safety bounds.")
+                .color(p.text_secondary),
+        );
+        ui.add_space(8.0);
+
+        egui::ScrollArea::vertical().show(ui, |ui| {
+            egui::Frame::NONE
+                .fill(p.surface_bg)
+                .stroke(Stroke::new(1.0_f32, p.border_strong))
+                .corner_radius(CornerRadius::same(10))
+                .inner_margin(egui::Margin::same(14))
+                .show(ui, |ui| {
+                    ui.label(RichText::new("1. Tor & Network Routing").strong().color(p.accent_glow));
+                    ui.horizontal(|ui| {
+                        ui.label("Loopback SOCKS5h Host:");
+                        ui.add(egui::TextEdit::singleline(&mut self.adv_config.socks_host).desired_width(120.0));
+                        ui.label("Port:");
+                        ui.add(egui::DragValue::new(&mut self.adv_config.socks_port).range(1024..=65535));
+                    });
+                    ui.horizontal(|ui| {
+                        ui.label("Bridge Transport:");
+                        for mode in [
+                            crate::advanced_config::TorBridgeMode::None,
+                            crate::advanced_config::TorBridgeMode::Obfs4,
+                            crate::advanced_config::TorBridgeMode::Snowflake,
+                            crate::advanced_config::TorBridgeMode::WebTunnel,
+                        ] {
+                            ui.selectable_value(&mut self.adv_config.bridge_mode, mode, mode.label());
+                        }
+                    });
+                    if self.adv_config.bridge_mode != crate::advanced_config::TorBridgeMode::None {
+                        ui.label("Custom Bridge Lines (one per line):");
+                        ui.add(
+                            egui::TextEdit::multiline(&mut self.adv_config.custom_bridge_lines)
+                                .desired_rows(2)
+                                .desired_width(520.0),
+                        );
+                    }
+                    ui.checkbox(&mut self.adv_config.isolate_per_tab, "Enforce per-tab & per-wallet Tor IsolateSOCKSAuth");
+                    ui.checkbox(&mut self.adv_config.block_clearnet_fallback, "Strict fail-closed kill-switch (never fall back to clearnet)");
+
+                    ui.add_space(10.0);
+                    ui.label(RichText::new("2. Vault Cryptography & Memory Timers").strong().color(p.accent_glow));
+                    ui.horizontal(|ui| {
+                        ui.label("Argon2id Memory (MiB):");
+                        ui.add(egui::Slider::new(&mut self.adv_config.argon2_mem_mib, 32..=512));
+                        ui.label("Iterations:");
+                        ui.add(egui::Slider::new(&mut self.adv_config.argon2_iterations, 2..=8));
+                    });
+                    ui.horizontal(|ui| {
+                        ui.label("Idle Auto-Lock (min):");
+                        ui.add(egui::Slider::new(&mut self.adv_config.idle_auto_lock_mins, 1..=60));
+                        ui.label("Clipboard Guard Clear (sec):");
+                        ui.add(egui::Slider::new(&mut self.adv_config.clipboard_clear_secs, 10..=120));
+                    });
+
+                    ui.add_space(10.0);
+                    ui.label(RichText::new("3. Bitcoin & Monero Endpoints").strong().color(p.accent_glow));
+                    ui.horizontal(|ui| {
+                        ui.label("Electrum Mainnet:");
+                        ui.add(egui::TextEdit::singleline(&mut self.adv_config.electrum_mainnet_host).desired_width(220.0));
+                        ui.add(egui::DragValue::new(&mut self.adv_config.electrum_mainnet_port).range(1..=65535));
+                    });
+                    ui.horizontal(|ui| {
+                        ui.label("Electrum Testnet:");
+                        ui.add(egui::TextEdit::singleline(&mut self.adv_config.electrum_testnet_host).desired_width(220.0));
+                        ui.add(egui::DragValue::new(&mut self.adv_config.electrum_testnet_port).range(1..=65535));
+                    });
+                    ui.horizontal(|ui| {
+                        ui.label("Monero .onion RPC:");
+                        ui.add(egui::TextEdit::singleline(&mut self.adv_config.monero_onion_host).desired_width(240.0));
+                        ui.add(egui::DragValue::new(&mut self.adv_config.monero_onion_port).range(1..=65535));
+                    });
+                    ui.horizontal(|ui| {
+                        ui.label("Default Fee (sat/vB):");
+                        ui.add(egui::Slider::new(&mut self.adv_config.default_fee_sat_vb, 1..=250));
+                        ui.checkbox(&mut self.adv_config.enable_rbf_default, "Enable RBF by default");
+                    });
+
+                    ui.add_space(10.0);
+                    ui.label(RichText::new("4. Privacy Shields & Personas").strong().color(p.accent_glow));
+                    ui.checkbox(&mut self.adv_config.exclude_from_capture, "Anti-Screen-Capture Window Shield (Windows WDA_EXCLUDEFROMCAPTURE)");
+                    ui.checkbox(&mut self.adv_config.auto_strip_download_metadata, "Auto-strip JPEG EXIF & PNG text chunks on quarantine");
+                    ui.horizontal(|ui| {
+                        ui.label("Burnable Persona Password Length:");
+                        ui.add(egui::Slider::new(&mut self.adv_config.persona_password_len, 16..=40));
+                    });
+
+                    ui.add_space(12.0);
+                    ui.horizontal(|ui| {
+                        if ui.button("Save & Apply Settings").clicked() {
+                            match self.adv_config.save_to(&self.adv_config_path) {
+                                Ok(()) => {
+                                    self.tor_port_input = self.adv_config.socks_port.to_string();
+                                    self.message = Some("Advanced Settings validated and saved locally.".into());
+                                }
+                                Err(e) => self.message = Some(e),
+                            }
+                        }
+                        if ui.button("Reset to Safe Defaults").clicked() {
+                            self.adv_config = crate::advanced_config::AdvancedConfig::default();
+                            let _ = self.adv_config.save_to(&self.adv_config_path);
+                            self.tor_port_input = self.adv_config.socks_port.to_string();
+                            self.message = Some("Advanced Settings reset to verified safe defaults.".into());
+                        }
+                    });
+                });
+        });
+    }
+
+    fn draw_walkthrough(&mut self, ui: &mut egui::Ui) {
+        let p = theme::palette(self.theme_mode);
+        let modules = crate::walkthrough::MODULES;
+        let total_steps: usize = modules.iter().map(|m| m.steps.len()).sum();
+        let done_steps = self.walkthrough_completed.len();
+
+        ui.heading("Interactive Security, PGP & Cryptocurrency Academy");
+        ui.label(
+            RichText::new(format!(
+                "Step-by-step hands-on walkthroughs ({done_steps}/{total_steps} completed). Check off each protocol as you master it."
+            ))
+            .color(p.text_secondary),
+        );
+        ui.add_space(8.0);
+
+        ui.horizontal_wrapped(|ui| {
+            for (idx, m) in modules.iter().enumerate() {
+                if ui
+                    .selectable_label(self.walkthrough_module_idx == idx, m.title)
+                    .clicked()
+                {
+                    self.walkthrough_module_idx = idx;
+                }
+            }
+        });
+        ui.add_space(8.0);
+
+        let active = &modules[self.walkthrough_module_idx.min(modules.len() - 1)];
+        ui.label(RichText::new(active.subtitle).italics().color(p.text_secondary));
+        ui.add_space(8.0);
+
+        egui::ScrollArea::vertical().show(ui, |ui| {
+            for step in active.steps {
+                let mut checked = self.walkthrough_completed.contains(step.id);
+                egui::Frame::NONE
+                    .fill(p.surface_bg)
+                    .stroke(Stroke::new(1.0_f32, p.border_strong))
+                    .corner_radius(CornerRadius::same(10))
+                    .inner_margin(egui::Margin::same(12))
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            if ui.checkbox(&mut checked, "").changed() {
+                                if checked {
+                                    self.walkthrough_completed.insert(step.id.to_string());
+                                } else {
+                                    self.walkthrough_completed.remove(step.id);
+                                }
+                            }
+                            ui.label(RichText::new(step.title).strong().size(14.0));
+                        });
+                        ui.label(RichText::new(step.summary).color(p.text_secondary));
+                        ui.add_space(4.0);
+                        ui.label(
+                            RichText::new(format!("Rule of Thumb: {}", step.rule_of_thumb))
+                                .color(p.accent_glow)
+                                .size(12.5),
+                        );
+                        ui.add_space(6.0);
+                        if ui.small_button(step.action.button_label()).clicked() {
+                            self.nav = match step.action {
+                                crate::walkthrough::WalkthroughAction::OpenBrowser => NavSection::OnionBrowser,
+                                crate::walkthrough::WalkthroughAction::OpenSafetyScan => NavSection::SafetyScanner,
+                                crate::walkthrough::WalkthroughAction::OpenGpgVault => NavSection::GpgKeyVault,
+                                crate::walkthrough::WalkthroughAction::OpenVaultWallet => NavSection::VaultContainers,
+                                crate::walkthrough::WalkthroughAction::OpenHardwareSigner => NavSection::HardwareSigner,
+                                crate::walkthrough::WalkthroughAction::OpenSwapDesk => NavSection::SwapDesk,
+                                crate::walkthrough::WalkthroughAction::OpenEncryptedDrive => NavSection::EncryptedDrive,
+                            };
+                        }
+                    });
+                ui.add_space(8.0);
+            }
+        });
+    }
+
     fn maybe_screenshot(&mut self, ctx: &egui::Context) {
         let Some(path) = self.screenshot_path.clone() else {
             return;
@@ -2487,6 +2695,8 @@ impl eframe::App for DarkArts {
                 NavSection::PrivacyShields => self.draw_privacy_shields(ui),
                 NavSection::EncryptedDrive => self.draw_encrypted_drive(ui),
                 NavSection::IntegrityAudit => self.draw_integrity_audit(ui),
+                NavSection::AdvancedSettings => self.draw_advanced_settings(ui),
+                NavSection::Walkthrough => self.draw_walkthrough(ui),
             });
     }
 }
