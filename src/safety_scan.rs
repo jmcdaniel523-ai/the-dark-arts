@@ -96,6 +96,7 @@ fn run_hidden(program: &str, args: &[&str]) -> Option<String> {
     Some(combined)
 }
 
+#[cfg(any(target_os = "windows", test))]
 fn parse_reg_dword(output: &str, value_name: &str) -> Option<u32> {
     for line in output.lines() {
         if line.to_ascii_lowercase().contains(&value_name.to_ascii_lowercase()) {

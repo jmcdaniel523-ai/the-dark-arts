@@ -247,7 +247,7 @@ pub fn encrypt_for_public(
     let eph_pk = X25519Public::from(&eph_sk);
 
     let shared = eph_sk.diffie_hellman(&recipient_pk);
-    let key = Zeroizing::new(Sha256::digest(shared.as_bytes()));
+    let key: Zeroizing<[u8; 32]> = Zeroizing::new(Sha256::digest(shared.as_bytes()).into());
 
     let mut nonce_bytes = [0u8; 24];
     OsRng.fill_bytes(&mut nonce_bytes);
@@ -300,7 +300,7 @@ pub fn decrypt_with_identity(id: &GpgIdentity, armor: &str) -> Result<String, St
     let eph_pk = X25519Public::from(eph_arr);
 
     let shared = my_sk.diffie_hellman(&eph_pk);
-    let key = Zeroizing::new(Sha256::digest(shared.as_bytes()));
+    let key: Zeroizing<[u8; 32]> = Zeroizing::new(Sha256::digest(shared.as_bytes()).into());
 
     let nonce_raw = B64
         .decode(&env.nonce_b64)

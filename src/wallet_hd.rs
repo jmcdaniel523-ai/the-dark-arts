@@ -10,10 +10,11 @@
 //! implement `Debug` so secrets cannot leak into diagnostic logs.
 
 use bech32::Hrp;
-use bip32::{DerivationPath, XPrv};
 use bip39::{Language, Mnemonic};
+use bitcoin::bip32::{DerivationPath, Xpriv};
+use bitcoin::secp256k1::{PublicKey as Secp256k1PublicKey, Secp256k1, SecretKey as Secp256k1Key};
+use bitcoin::Network;
 use ed25519_dalek::SigningKey;
-use k256::ecdsa::SigningKey as Secp256k1Key;
 use ripemd::Ripemd160;
 use sha2::{Digest, Sha256};
 use sha3::Keccak256;
@@ -49,16 +50,21 @@ pub fn derive_from_mnemonic(phrase: &str, passphrase: &str) -> Result<DerivedWal
         .parse()
         .map_err(|e| format!("BIP-44 path error: {e}"))?;
 
-    let btc_xprv = XPrv::derive_from_path(&seed[..], &btc_path)
+    let secp = Secp256k1::new();
+    let root = Xpriv::new_master(Network::Bitcoin, &seed[..])
+        .map_err(|e| format!("BIP-32 master key error: {e}"))?;
+    let btc_xprv = root
+        .derive_priv(&secp, &btc_path)
         .map_err(|e| format!("BIP-84 derivation failed: {e}"))?;
-    let eth_xprv = XPrv::derive_from_path(&seed[..], &eth_path)
+    let eth_xprv = root
+        .derive_priv(&secp, &eth_path)
         .map_err(|e| format!("BIP-44 derivation failed: {e}"))?;
 
-    let btc_bytes = Zeroizing::new(btc_xprv.private_key().to_bytes());
-    let eth_bytes = Zeroizing::new(eth_xprv.private_key().to_bytes());
+    let btc_bytes = Zeroizing::new(btc_xprv.private_key.secret_bytes());
+    let eth_bytes = Zeroizing::new(eth_xprv.private_key.secret_bytes());
 
-    let btc_bech32 = derive_btc_p2wpkh(&btc_bytes)?;
-    let eth_address = derive_eth_address(&eth_bytes)?;
+    let btc_bech32 = derive_btc_p2wpkh(&secp, &btc_bytes[..])?;
+    let eth_address = derive_eth_address(&secp, &eth_bytes[..])?;
 
     // Separate domain-isolated Ed25519 identity key (not a Monero spend key).
     let mut h = Sha256::new();
@@ -76,12 +82,15 @@ pub fn derive_from_mnemonic(phrase: &str, passphrase: &str) -> Result<DerivedWal
     })
 }
 
-fn derive_btc_p2wpkh(priv_bytes: &[u8]) -> Result<String, String> {
+fn derive_btc_p2wpkh(
+    secp: &Secp256k1<bitcoin::secp256k1::All>,
+    priv_bytes: &[u8],
+) -> Result<String, String> {
     let sk = Secp256k1Key::from_slice(priv_bytes).map_err(|e| format!("BTC key error: {e}"))?;
-    let vk = sk.verifying_key();
-    let compressed = vk.to_encoded_point(true);
+    let vk = Secp256k1PublicKey::from_secret_key(secp, &sk);
+    let compressed = vk.serialize();
 
-    let sha = Sha256::digest(compressed.as_bytes());
+    let sha = Sha256::digest(compressed);
     let pubkey_hash = Ripemd160::digest(sha);
 
     let hrp = Hrp::parse("bc").map_err(|e| format!("Bech32 HRP error: {e}"))?;
@@ -89,11 +98,14 @@ fn derive_btc_p2wpkh(priv_bytes: &[u8]) -> Result<String, String> {
         .map_err(|e| format!("Bech32 SegWit encode error: {e}"))
 }
 
-fn derive_eth_address(priv_bytes: &[u8]) -> Result<String, String> {
+fn derive_eth_address(
+    secp: &Secp256k1<bitcoin::secp256k1::All>,
+    priv_bytes: &[u8],
+) -> Result<String, String> {
     let sk = Secp256k1Key::from_slice(priv_bytes).map_err(|e| format!("ETH key error: {e}"))?;
-    let vk = sk.verifying_key();
-    let uncompressed = vk.to_encoded_point(false);
-    let hash = Keccak256::digest(&uncompressed.as_bytes()[1..]);
+    let vk = Secp256k1PublicKey::from_secret_key(secp, &sk);
+    let uncompressed = vk.serialize_uncompressed();
+    let hash = Keccak256::digest(&uncompressed[1..]);
     let addr_bytes = &hash[12..];
     let mut out = String::with_capacity(42);
     out.push_str("0x");

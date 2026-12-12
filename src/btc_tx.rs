@@ -6,9 +6,10 @@
 
 use std::str::FromStr;
 
-use bip32::{DerivationPath, XPrv};
 use bip39::Mnemonic;
 use bitcoin::absolute::LockTime;
+use bitcoin::bip32::{DerivationPath, Xpriv};
+use zeroize::Zeroizing;
 use bitcoin::consensus::encode::serialize_hex;
 use bitcoin::ecdsa::Signature as BtcEcdsaSig;
 use bitcoin::hashes::Hash;
@@ -131,17 +132,18 @@ fn derive_bip84_key(
 ) -> Result<(SecretKey, CompressedPublicKey, Address), String> {
     let mnemonic = Mnemonic::parse_normalized(mnemonic_phrase)
         .map_err(|e| format!("Invalid BIP-39 mnemonic: {e}"))?;
-    let seed = mnemonic.to_seed("");
+    let seed = Zeroizing::new(mnemonic.to_seed(""));
     let path_str = format!("m/84'/{}'/0'/0/{index}", network.coin_type());
     let path = DerivationPath::from_str(&path_str)
         .map_err(|e| format!("Invalid BIP-84 path: {e}"))?;
-    let xprv = XPrv::derive_from_path(seed, &path)
+    let secp = Secp256k1::new();
+    let root = Xpriv::new_master(network.to_bitcoin_network(), &seed[..])
+        .map_err(|e| format!("BIP-32 master key error: {e}"))?;
+    let xprv = root
+        .derive_priv(&secp, &path)
         .map_err(|e| format!("BIP-32 derivation failed: {e}"))?;
 
-    let sk_bytes = xprv.private_key().to_bytes();
-    let sk = SecretKey::from_slice(&sk_bytes)
-        .map_err(|e| format!("secp256k1 key error: {e}"))?;
-    let secp = Secp256k1::new();
+    let sk = xprv.private_key;
     let pk = bitcoin::secp256k1::PublicKey::from_secret_key(&secp, &sk);
     let cpk = CompressedPublicKey(pk);
     let addr = Address::p2wpkh(&cpk, network.to_bitcoin_network());

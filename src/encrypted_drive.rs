@@ -22,6 +22,7 @@ pub struct EncryptedDriveState {
     pub capacity_gb: u32,
     pub passphrase: String,
     pub mounted: bool,
+    #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
     pub winfsp_detected: bool,
     pub container_path: Option<PathBuf>,
     pub sanctuary_dir: PathBuf,
