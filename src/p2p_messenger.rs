@@ -39,6 +39,24 @@ const SAFETY_WORDLIST: &[&str] = &[
     "HORIZON", "WARDEN", "SPIRE", "CRYPT", "EMBERLINE", "NIGHTFALL", "STARLIGHT", "SENTINEL",
 ];
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum IdentityMode {
+    /// Personal Secrecy / Ghost Mode: rotates throwaway `ghost-...` alias & mailbox on every message/visit.
+    #[default]
+    RotatingGhost,
+    /// Company / Official Brand Mode: maintains a persistent verified handle & pinned fingerprint across sessions.
+    PersistentCompany,
+}
+
+impl IdentityMode {
+    pub fn label(self) -> &'static str {
+        match self {
+            IdentityMode::RotatingGhost => "Rotating Ghost (Personal Secrecy)",
+            IdentityMode::PersistentCompany => "Persistent Verified (Company / Org)",
+        }
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct LocalIdentity {
     pub display_name: String,
@@ -47,6 +65,8 @@ pub struct LocalIdentity {
     pub x25519_pub_b64: String,
     pub ed25519_priv_b64: String,
     pub x25519_priv_b64: String,
+    #[serde(default)]
+    pub identity_mode: IdentityMode,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -112,6 +132,7 @@ pub struct MessengerUiState {
     pub drive_path_input: String,
     pub passphrase_input: String,
     pub display_name_input: String,
+    pub identity_mode_select: IdentityMode,
     pub endpoint_input: String,
     pub import_card_json: String,
     pub selected_contact_idx: usize,
@@ -133,7 +154,12 @@ impl MessengerUiState {
     }
 }
 
+#[allow(dead_code)]
 pub fn generate_identity(display_name: &str) -> LocalIdentity {
+    generate_identity_with_mode(display_name, IdentityMode::RotatingGhost)
+}
+
+pub fn generate_identity_with_mode(display_name: &str, mode: IdentityMode) -> LocalIdentity {
     let mut ed_seed = Zeroizing::new([0u8; 32]);
     let mut x_seed = Zeroizing::new([0u8; 32]);
     OsRng.fill_bytes(ed_seed.as_mut());
@@ -155,6 +181,7 @@ pub fn generate_identity(display_name: &str) -> LocalIdentity {
         x25519_pub_b64: B64.encode(x_pk.as_bytes()),
         ed25519_priv_b64: B64.encode(ed_sk.to_bytes()),
         x25519_priv_b64: B64.encode(x_sk.to_bytes()),
+        identity_mode: mode,
     }
 }
 
@@ -288,7 +315,11 @@ pub fn seal_ratcheted_packet(
     plaintext: &str,
 ) -> Result<SealedWirePacket, String> {
     let next_step = contact.ratchet_step + 1;
-    let (mailbox_id, ephemeral_alias, next_chain) = advance_ratchet(&contact.chain_key_hex, next_step);
+    let (mailbox_id, rotated_alias, next_chain) = advance_ratchet(&contact.chain_key_hex, next_step);
+    let ephemeral_alias = match sender.identity_mode {
+        IdentityMode::RotatingGhost => rotated_alias,
+        IdentityMode::PersistentCompany => format!("org:{}", sender.display_name),
+    };
 
     let recip_bytes: [u8; 32] = B64
         .decode(contact.card.x25519_pub_b64.trim())
@@ -606,5 +637,14 @@ mod tests {
         let broken_trust = compute_trust_score(&bob_view_of_alice);
         assert_eq!(broken_trust.score, 0);
         assert_eq!(broken_trust.label, "RED ALERT — KEY MISMATCH");
+
+        // Persistent Company Identity mode preserves the verified org handle across sessions
+        let corp = generate_identity_with_mode("Arcane Studios", IdentityMode::PersistentCompany);
+        let mut corp_view = init_contact_record(&corp, export_contact_card(&bob, "bob.onion:49152")).expect("corp");
+        let cp1 = seal_ratcheted_packet(&corp, &mut corp_view, "Release 1").expect("cp1");
+        let cp2 = seal_ratcheted_packet(&corp, &mut corp_view, "Release 2").expect("cp2");
+        assert_eq!(cp1.ephemeral_alias, "org:Arcane Studios");
+        assert_eq!(cp2.ephemeral_alias, "org:Arcane Studios");
+        assert_ne!(cp1.rotating_mailbox_id, cp2.rotating_mailbox_id);
     }
 }

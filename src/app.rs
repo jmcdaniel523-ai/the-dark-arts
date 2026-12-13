@@ -2561,16 +2561,32 @@ impl DarkArts {
                         });
                         ui.horizontal(|ui| {
                             ui.label("Passphrase (min 8 chars):");
-                            ui.add(egui::TextEdit::singleline(&mut self.p2p_messenger.passphrase_input).password(true).desired_width(220.0));
+                            ui.add(egui::TextEdit::singleline(&mut self.p2p_messenger.passphrase_input).password(true).desired_width(200.0));
                             ui.label("Local Name:");
                             ui.add(egui::TextEdit::singleline(&mut self.p2p_messenger.display_name_input).desired_width(120.0));
+                        });
+                        ui.horizontal(|ui| {
+                            ui.label("Identity Mode:");
+                            ui.selectable_value(
+                                &mut self.p2p_messenger.identity_mode_select,
+                                crate::p2p_messenger::IdentityMode::RotatingGhost,
+                                crate::p2p_messenger::IdentityMode::RotatingGhost.label(),
+                            );
+                            ui.selectable_value(
+                                &mut self.p2p_messenger.identity_mode_select,
+                                crate::p2p_messenger::IdentityMode::PersistentCompany,
+                                crate::p2p_messenger::IdentityMode::PersistentCompany.label(),
+                            );
                         });
                         if ui.button("Unlock / Create Encrypted Messenger Vault").clicked() {
                             let path = PathBuf::from(self.p2p_messenger.drive_path_input.trim());
                             let res = if path.exists() {
                                 crate::p2p_messenger::load_drive_vault(&path, &self.p2p_messenger.passphrase_input)
                             } else {
-                                let id = crate::p2p_messenger::generate_identity(&self.p2p_messenger.display_name_input);
+                                let id = crate::p2p_messenger::generate_identity_with_mode(
+                                    &self.p2p_messenger.display_name_input,
+                                    self.p2p_messenger.identity_mode_select,
+                                );
                                 let fresh = crate::p2p_messenger::EncryptedDriveMessengerStore {
                                     identity: id,
                                     contacts: Vec::new(),
@@ -2604,7 +2620,15 @@ impl DarkArts {
                     .inner_margin(egui::Margin::same(14))
                     .show(ui, |ui| {
                         ui.horizontal(|ui| {
-                            ui.label(RichText::new(format!("Identity: {} ({})", store.identity.display_name, store.identity.fingerprint)).strong().color(p.accent_glow));
+                            ui.label(RichText::new(format!("Identity: {} ({}) [{}]", store.identity.display_name, store.identity.fingerprint, store.identity.identity_mode.label())).strong().color(p.accent_glow));
+                            if ui.small_button("Switch Identity Mode").clicked() {
+                                store.identity.identity_mode = match store.identity.identity_mode {
+                                    crate::p2p_messenger::IdentityMode::RotatingGhost => crate::p2p_messenger::IdentityMode::PersistentCompany,
+                                    crate::p2p_messenger::IdentityMode::PersistentCompany => crate::p2p_messenger::IdentityMode::RotatingGhost,
+                                };
+                                let _ = crate::p2p_messenger::save_drive_vault(&drive_path, &pass, store);
+                                status_msg = Some(format!("Switched to {}.", store.identity.identity_mode.label()));
+                            }
                             if ui.small_button("Copy My Contact Card (JSON)").clicked() {
                                 let card = crate::p2p_messenger::export_contact_card(&store.identity, &self.p2p_messenger.endpoint_input);
                                 if let Ok(j) = serde_json::to_string(&card) {
