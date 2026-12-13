@@ -58,6 +58,7 @@ enum NavSection {
     IntegrityAudit,
     AdvancedSettings,
     Walkthrough,
+    EncryptedMessenger,
 }
 
 struct Tab {
@@ -182,6 +183,9 @@ pub struct DarkArts {
     walkthrough_module_idx: usize,
     walkthrough_completed: std::collections::HashSet<String>,
 
+    // Zero-Server Rotating-Identity P2P Encrypted Messenger (Encrypted-Drive Only)
+    p2p_messenger: crate::p2p_messenger::MessengerUiState,
+
     // Screenshot automation
     screenshot_path: Option<PathBuf>,
     frames_drawn: u32,
@@ -205,6 +209,7 @@ impl DarkArts {
             .map(|p| p.join("advanced_settings.json"))
             .unwrap_or_else(|| PathBuf::from("advanced_settings.json"));
         let adv_config = crate::advanced_config::AdvancedConfig::load_or_default(&adv_config_path);
+        let p2p_messenger = crate::p2p_messenger::MessengerUiState::new(&vaults_dir);
         let tor_status = TorDaemonStatus::OfflineStandIn {
             detail: "Click 'Probe Local Tor / Arti' to verify a live SOCKS5h daemon on 127.0.0.1:9150 or 9050.".into(),
         };
@@ -281,6 +286,7 @@ impl DarkArts {
             adv_config_path,
             walkthrough_module_idx: 0,
             walkthrough_completed: std::collections::HashSet::new(),
+            p2p_messenger,
             screenshot_path,
             frames_drawn: 0,
         };
@@ -651,6 +657,7 @@ impl DarkArts {
             &format!(".vault & BIP-39 ({})", self.vault_entries.len()),
         );
         self.nav_button(ui, NavSection::GpgKeyVault, "GPG Key Vault & PGP");
+        self.nav_button(ui, NavSection::EncryptedMessenger, "Zero-Server P2P Messenger");
         self.nav_button(ui, NavSection::SwapDesk, "Non-Custodial Swap");
         self.nav_button(ui, NavSection::HardwareSigner, "Hardware PSBT Signer");
         self.nav_button(ui, NavSection::EncryptedDrive, "Encrypted Drive Setup");
@@ -2509,6 +2516,223 @@ impl DarkArts {
         });
     }
 
+    fn draw_encrypted_messenger(&mut self, ui: &mut egui::Ui) {
+        let p = theme::palette(self.theme_mode);
+        ui.heading("Zero-Server P2P Encrypted Messenger (Rotating Tor Aliases & Trust Score)");
+        ui.label(
+            RichText::new("Zero server database. Zero phone numbers. Every message rotates to a never-reused throwaway alias and mailbox via one-way ratchet, verified by a 6-Word Safety Number and stored strictly inside your Encrypted Drive.")
+                .color(p.text_secondary),
+        );
+        ui.add_space(6.0);
+
+        ui.horizontal(|ui| {
+            if ui.button("Scan for Active Screen Recorders / Remote Desktop").clicked() {
+                self.p2p_messenger.monitor_warnings =
+                    crate::p2p_messenger::scan_active_monitoring_processes();
+                if self.p2p_messenger.monitor_warnings.is_empty() {
+                    self.message = Some("Monitor Scan Clear: no known RDP or screen-recording processes detected.".into());
+                }
+            }
+            if !self.p2p_messenger.monitor_warnings.is_empty() {
+                ui.label(
+                    RichText::new(format!("{} ACTIVE MONITOR WARNING(S)", self.p2p_messenger.monitor_warnings.len()))
+                        .strong()
+                        .color(p.danger),
+                );
+            }
+        });
+        for w in &self.p2p_messenger.monitor_warnings {
+            ui.label(RichText::new(w).color(p.danger));
+        }
+        ui.add_space(8.0);
+
+        egui::ScrollArea::vertical().show(ui, |ui| {
+            if self.p2p_messenger.store.is_none() {
+                egui::Frame::NONE
+                    .fill(p.surface_bg)
+                    .stroke(Stroke::new(1.0_f32, p.border_strong))
+                    .corner_radius(CornerRadius::same(10))
+                    .inner_margin(egui::Margin::same(14))
+                    .show(ui, |ui| {
+                        ui.label(RichText::new("Unlock or Create Encrypted-Drive Message Vault").strong());
+                        ui.horizontal(|ui| {
+                            ui.label("Encrypted Drive File:");
+                            ui.add(egui::TextEdit::singleline(&mut self.p2p_messenger.drive_path_input).desired_width(360.0));
+                        });
+                        ui.horizontal(|ui| {
+                            ui.label("Passphrase (min 8 chars):");
+                            ui.add(egui::TextEdit::singleline(&mut self.p2p_messenger.passphrase_input).password(true).desired_width(220.0));
+                            ui.label("Local Name:");
+                            ui.add(egui::TextEdit::singleline(&mut self.p2p_messenger.display_name_input).desired_width(120.0));
+                        });
+                        if ui.button("Unlock / Create Encrypted Messenger Vault").clicked() {
+                            let path = PathBuf::from(self.p2p_messenger.drive_path_input.trim());
+                            let res = if path.exists() {
+                                crate::p2p_messenger::load_drive_vault(&path, &self.p2p_messenger.passphrase_input)
+                            } else {
+                                let id = crate::p2p_messenger::generate_identity(&self.p2p_messenger.display_name_input);
+                                let fresh = crate::p2p_messenger::EncryptedDriveMessengerStore {
+                                    identity: id,
+                                    contacts: Vec::new(),
+                                    messages: Vec::new(),
+                                };
+                                crate::p2p_messenger::save_drive_vault(&path, &self.p2p_messenger.passphrase_input, &fresh)
+                                    .map(|()| fresh)
+                            };
+                            match res {
+                                Ok(store) => {
+                                    self.p2p_messenger.store = Some(store);
+                                    self.message = Some("Encrypted Messenger unlocked strictly from your Encrypted Drive.".into());
+                                }
+                                Err(e) => self.message = Some(e),
+                            }
+                        }
+                    });
+                return;
+            }
+
+            let mut copy_payload: Option<(String, String)> = None;
+            let mut status_msg: Option<String> = None;
+            let drive_path = PathBuf::from(self.p2p_messenger.drive_path_input.trim());
+            let pass = self.p2p_messenger.passphrase_input.clone();
+
+            if let Some(store) = self.p2p_messenger.store.as_mut() {
+                egui::Frame::NONE
+                    .fill(p.surface_bg)
+                    .stroke(Stroke::new(1.0_f32, p.border_strong))
+                    .corner_radius(CornerRadius::same(10))
+                    .inner_margin(egui::Margin::same(14))
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new(format!("Identity: {} ({})", store.identity.display_name, store.identity.fingerprint)).strong().color(p.accent_glow));
+                            if ui.small_button("Copy My Contact Card (JSON)").clicked() {
+                                let card = crate::p2p_messenger::export_contact_card(&store.identity, &self.p2p_messenger.endpoint_input);
+                                if let Ok(j) = serde_json::to_string(&card) {
+                                    copy_payload = Some(("Contact Card".into(), j));
+                                }
+                            }
+                        });
+                        ui.add_space(6.0);
+                        ui.horizontal(|ui| {
+                            ui.label("Import Peer Contact Card JSON:");
+                            ui.add(egui::TextEdit::singleline(&mut self.p2p_messenger.import_card_json).desired_width(340.0));
+                            if ui.button("Add Contact").clicked() {
+                                match serde_json::from_str::<crate::p2p_messenger::ContactCard>(self.p2p_messenger.import_card_json.trim()) {
+                                    Ok(card) => match crate::p2p_messenger::init_contact_record(&store.identity, card) {
+                                        Ok(rec) => {
+                                            store.contacts.push(rec);
+                                            let _ = crate::p2p_messenger::save_drive_vault(&drive_path, &pass, store);
+                                            self.p2p_messenger.import_card_json.clear();
+                                            status_msg = Some("Contact added! Compare the 6-Word Safety Number once out of band.".into());
+                                        }
+                                        Err(e) => status_msg = Some(e),
+                                    },
+                                    Err(e) => status_msg = Some(format!("Invalid Contact Card JSON: {e}")),
+                                }
+                            }
+                        });
+                    });
+
+                ui.add_space(8.0);
+                if !store.contacts.is_empty() {
+                    let idx = self.p2p_messenger.selected_contact_idx.min(store.contacts.len() - 1);
+                    ui.horizontal_wrapped(|ui| {
+                        for (i, c) in store.contacts.iter().enumerate() {
+                            if ui.selectable_label(idx == i, &c.card.display_name).clicked() {
+                                self.p2p_messenger.selected_contact_idx = i;
+                            }
+                        }
+                    });
+                    let idx = self.p2p_messenger.selected_contact_idx.min(store.contacts.len() - 1);
+                    let trust = crate::p2p_messenger::compute_trust_score(&store.contacts[idx]);
+                    let safety_words = store.contacts[idx].safety_words.clone();
+                    let trust_col = if trust.score >= 90 { p.ok } else if trust.score == 0 { p.danger } else { p.accent_glow };
+
+                    egui::Frame::NONE
+                        .fill(p.surface_bg)
+                        .stroke(Stroke::new(1.0_f32, p.border_strong))
+                        .corner_radius(CornerRadius::same(10))
+                        .inner_margin(egui::Margin::same(14))
+                        .show(ui, |ui| {
+                            ui.label(RichText::new(format!("Trust Score: {}/100 — {}", trust.score, trust.label)).strong().color(trust_col));
+                            ui.label(RichText::new(&trust.detail).size(12.0).color(p.text_secondary));
+                            ui.label(RichText::new(format!("6-Word Safety Number: {safety_words}")).monospace().color(p.accent_glow));
+                            if ui.checkbox(&mut store.contacts[idx].out_of_band_verified, "Out-of-band 6-Word Safety Number verified with this contact").changed() {
+                                let _ = crate::p2p_messenger::save_drive_vault(&drive_path, &pass, store);
+                            }
+
+                            ui.add_space(8.0);
+                            ui.horizontal(|ui| {
+                                ui.add(egui::TextEdit::singleline(&mut self.p2p_messenger.compose_body).hint_text("Type encrypted message...").desired_width(360.0));
+                                if ui.button("Seal with Rotating Alias").clicked() && !self.p2p_messenger.compose_body.trim().is_empty() {
+                                    let text = self.p2p_messenger.compose_body.trim().to_string();
+                                    match crate::p2p_messenger::seal_ratcheted_packet(&store.identity, &mut store.contacts[idx], &text) {
+                                        Ok(pkt) => {
+                                            if let Ok(j) = serde_json::to_string(&pkt) {
+                                                self.p2p_messenger.sealed_packet_preview = j;
+                                            }
+                                            store.messages.push(crate::p2p_messenger::ChatMessageRecord {
+                                                peer_fingerprint: store.contacts[idx].card.fingerprint.clone(),
+                                                direction: "sent".into(),
+                                                ephemeral_alias: pkt.ephemeral_alias.clone(),
+                                                ratchet_step: pkt.ratchet_step,
+                                                body: text,
+                                                verified_signature: true,
+                                            });
+                                            let _ = crate::p2p_messenger::save_drive_vault(&drive_path, &pass, store);
+                                            self.p2p_messenger.compose_body.clear();
+                                            status_msg = Some(format!("Sealed with fresh throwaway alias {} (step #{}).", pkt.ephemeral_alias, pkt.ratchet_step));
+                                        }
+                                        Err(e) => status_msg = Some(e),
+                                    }
+                                }
+                            });
+
+                            if !self.p2p_messenger.sealed_packet_preview.is_empty()
+                                && ui.small_button("Copy Sealed Wire Packet (30s Guard)").clicked()
+                            {
+                                copy_payload = Some(("Sealed P2P Packet".into(), self.p2p_messenger.sealed_packet_preview.clone()));
+                            }
+
+                            ui.add_space(6.0);
+                            ui.horizontal(|ui| {
+                                ui.add(egui::TextEdit::singleline(&mut self.p2p_messenger.incoming_packet_json).hint_text("Paste incoming ARCP2P02 sealed packet JSON...").desired_width(360.0));
+                                if ui.button("Verify & Decrypt").clicked() {
+                                    match serde_json::from_str::<crate::p2p_messenger::SealedWirePacket>(self.p2p_messenger.incoming_packet_json.trim()) {
+                                        Ok(pkt) => match crate::p2p_messenger::open_ratcheted_packet(&store.identity, &mut store.contacts[idx], &pkt) {
+                                            Ok(msg) => {
+                                                store.messages.push(msg);
+                                                let _ = crate::p2p_messenger::save_drive_vault(&drive_path, &pass, store);
+                                                self.p2p_messenger.incoming_packet_json.clear();
+                                                status_msg = Some("Signature & ratchet verified! Decrypted message saved to Encrypted Drive.".into());
+                                            }
+                                            Err(e) => status_msg = Some(e),
+                                        },
+                                        Err(e) => status_msg = Some(format!("Invalid packet JSON: {e}")),
+                                    }
+                                }
+                            });
+
+                            ui.add_space(8.0);
+                            for m in store.messages.iter().rev().take(10) {
+                                ui.label(
+                                    RichText::new(format!("[{} | {} #{}] {}", m.direction, m.ephemeral_alias, m.ratchet_step, m.body))
+                                        .size(12.5),
+                                );
+                            }
+                        });
+                }
+            }
+
+            if let Some((label, val)) = copy_payload {
+                self.copy_guarded(&label, &val);
+            }
+            if let Some(m) = status_msg {
+                self.message = Some(m);
+            }
+        });
+    }
+
     fn maybe_screenshot(&mut self, ctx: &egui::Context) {
         let Some(path) = self.screenshot_path.clone() else {
             return;
@@ -2697,6 +2921,7 @@ impl eframe::App for DarkArts {
                 NavSection::IntegrityAudit => self.draw_integrity_audit(ui),
                 NavSection::AdvancedSettings => self.draw_advanced_settings(ui),
                 NavSection::Walkthrough => self.draw_walkthrough(ui),
+                NavSection::EncryptedMessenger => self.draw_encrypted_messenger(ui),
             });
     }
 }

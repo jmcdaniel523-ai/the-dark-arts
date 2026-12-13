@@ -26,6 +26,7 @@ mod live_browser;
 mod mem_shield;
 #[allow(dead_code)]
 mod onion;
+mod p2p_messenger;
 mod personas;
 mod phishing_shield;
 #[allow(dead_code)]
