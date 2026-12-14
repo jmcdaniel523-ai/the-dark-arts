@@ -9,6 +9,7 @@ use eframe::egui::{self, Color32, CornerRadius, Stroke, Visuals};
 pub enum ThemeMode {
     ArcaneObsidian,
     ArcaneIvory,
+    Arcanium,
 }
 
 impl ThemeMode {
@@ -16,13 +17,15 @@ impl ThemeMode {
         match self {
             ThemeMode::ArcaneObsidian => "Arcane Obsidian",
             ThemeMode::ArcaneIvory => "Arcane Ivory",
+            ThemeMode::Arcanium => "Arcanium (Slate & Copper)",
         }
     }
 
     pub fn toggle(self) -> Self {
         match self {
             ThemeMode::ArcaneObsidian => ThemeMode::ArcaneIvory,
-            ThemeMode::ArcaneIvory => ThemeMode::ArcaneObsidian,
+            ThemeMode::ArcaneIvory => ThemeMode::Arcanium,
+            ThemeMode::Arcanium => ThemeMode::ArcaneObsidian,
         }
     }
 }
@@ -91,13 +94,33 @@ pub fn palette(mode: ThemeMode) -> Palette {
             danger: Color32::from_rgb(220, 38, 38),
             danger_soft: Color32::from_rgba_unmultiplied(220, 38, 38, 30),
         },
+        ThemeMode::Arcanium => Palette {
+            void_bg: Color32::from_rgb(13, 15, 18),
+            shell_bg: Color32::from_rgb(19, 22, 26),
+            surface_bg: Color32::from_rgb(26, 30, 36),
+            elevated_bg: Color32::from_rgb(34, 39, 47),
+            border_subtle: Color32::from_rgba_unmultiplied(212, 155, 106, 48),
+            border_strong: Color32::from_rgba_unmultiplied(212, 155, 106, 128),
+            text_primary: Color32::from_rgb(236, 231, 222),
+            text_secondary: Color32::from_rgb(176, 179, 185),
+            text_muted: Color32::from_rgb(132, 138, 146),
+            accent_primary: Color32::from_rgb(184, 122, 75),
+            accent_glow: Color32::from_rgb(231, 184, 140),
+            accent_soft: Color32::from_rgba_unmultiplied(212, 155, 106, 45),
+            ok: Color32::from_rgb(34, 197, 94),
+            ok_soft: Color32::from_rgba_unmultiplied(34, 197, 94, 34),
+            warn: Color32::from_rgb(234, 179, 8),
+            warn_soft: Color32::from_rgba_unmultiplied(234, 179, 8, 36),
+            danger: Color32::from_rgb(220, 38, 38),
+            danger_soft: Color32::from_rgba_unmultiplied(220, 38, 38, 38),
+        },
     }
 }
 
 pub fn apply_theme(ctx: &egui::Context, mode: ThemeMode) {
     let p = palette(mode);
     let mut visuals = match mode {
-        ThemeMode::ArcaneObsidian => Visuals::dark(),
+        ThemeMode::ArcaneObsidian | ThemeMode::Arcanium => Visuals::dark(),
         ThemeMode::ArcaneIvory => Visuals::light(),
     };
 
