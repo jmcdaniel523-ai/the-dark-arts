@@ -193,7 +193,7 @@ pub struct DarkArts {
 
 impl DarkArts {
     pub fn new(cc: &eframe::CreationContext<'_>, screenshot_path: Option<PathBuf>) -> Self {
-        let theme_mode = ThemeMode::ArcaneObsidian;
+        let theme_mode = ThemeMode::SlateCrimson;
         theme::apply_theme(&cc.egui_ctx, theme_mode);
 
         let drive_state = EncryptedDriveState::default();
@@ -495,18 +495,18 @@ impl DarkArts {
         }
     }
 
-    fn draw_top_chrome(&mut self, ctx: &egui::Context, ui: &mut egui::Ui) {
+    fn draw_top_chrome(&mut self, _ctx: &egui::Context, ui: &mut egui::Ui) {
         let p = theme::palette(self.theme_mode);
 
-        // Row 1: Brand + Tabs + Panic Key + Theme Switch + New Identity
+        // Row 1: Brand + Tabs + Panic Key + New Identity
         ui.horizontal(|ui| {
             ui.label(
-                RichText::new("THE DARK ARTS")
+                RichText::new("VEILGATE")
                     .strong()
                     .size(16.0)
                     .color(p.accent_glow),
             );
-            ui.label(RichText::new("ARCANE STUDIOS").size(11.0).color(p.text_muted));
+            ui.label(RichText::new("THE DARK ARTS").size(11.0).color(p.text_muted));
             ui.separator();
 
             let mut switch_to = None;
@@ -543,10 +543,6 @@ impl DarkArts {
                     .clicked()
                 {
                     self.trigger_panic_wipe();
-                }
-                if ui.button(format!("Theme: {}", self.theme_mode.label())).clicked() {
-                    self.theme_mode = self.theme_mode.toggle();
-                    theme::apply_theme(ctx, self.theme_mode);
                 }
                 if ui.button("New Identity").clicked() {
                     self.new_identity();

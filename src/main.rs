@@ -88,7 +88,7 @@ fn main() -> eframe::Result<()> {
     let height = sheet.number("rebuild", "window height", 880.0) as f32;
 
     let mut viewport = egui::ViewportBuilder::default()
-        .with_title("The Dark Arts")
+        .with_title("VeilGate — The Dark Arts")
         .with_inner_size([width, height])
         .with_min_inner_size([900.0, 600.0])
         .with_visible(true);
@@ -109,7 +109,7 @@ fn main() -> eframe::Result<()> {
     };
 
     eframe::run_native(
-        "The Dark Arts",
+        "VeilGate — The Dark Arts",
         options,
         Box::new(move |cc| Ok(Box::new(app::DarkArts::new(cc, screenshot)))),
     )
