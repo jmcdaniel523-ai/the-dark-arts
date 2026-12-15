@@ -22,6 +22,8 @@ mod integrity;
 mod launcher;
 #[allow(dead_code)]
 mod levels;
+#[allow(dead_code)]
+mod license;
 mod live_browser;
 mod mem_shield;
 #[allow(dead_code)]

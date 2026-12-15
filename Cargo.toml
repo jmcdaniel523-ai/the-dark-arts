@@ -29,3 +29,6 @@ bitcoin = { version = "0.32", features = ["secp-recovery", "rand-std", "base64"]
 
 [profile.release]
 opt-level = 2
+lto = "thin"
+strip = "symbols"
+debug = false
