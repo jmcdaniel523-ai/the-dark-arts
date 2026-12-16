@@ -26,6 +26,8 @@ arboard = "3.4"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 webpki-roots = "0.26"
 bitcoin = { version = "0.32", features = ["secp-recovery", "rand-std", "base64"] }
+qrcode = { version = "0.14", default-features = false }
+rqrr = "0.9"
 
 [profile.release]
 opt-level = 2

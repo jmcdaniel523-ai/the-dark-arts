@@ -66,6 +66,24 @@ pub struct SignedTxPackage {
     pub psbt_base64: String,
 }
 
+#[derive(Clone, Debug)]
+pub struct PsbtOutputSummary {
+    pub address: String,
+    pub value_sats: u64,
+}
+
+#[derive(Clone, Debug)]
+pub struct PsbtSummary {
+    pub inputs_count: usize,
+    pub total_input_sats: Option<u64>,
+    pub outputs: Vec<PsbtOutputSummary>,
+    pub total_output_sats: u64,
+    pub fee_sats: Option<u64>,
+    pub rbf_enabled: bool,
+    pub signed_inputs: usize,
+    pub finalized_inputs: usize,
+}
+
 /// Estimates P2WPKH transaction virtual size in vBytes.
 pub fn estimate_p2wpkh_vbytes(num_inputs: usize, num_outputs: usize) -> u64 {
     // 10.5 header/overhead + 68 vBytes per P2WPKH input + 31 vBytes per P2WPKH output
@@ -125,15 +143,16 @@ pub fn select_utxos_and_fee(
     ))
 }
 
-fn derive_bip84_key(
+fn derive_bip84_key_on_branch(
     mnemonic_phrase: &str,
     network: BtcNetwork,
+    branch: u32,
     index: u32,
 ) -> Result<(SecretKey, CompressedPublicKey, Address), String> {
     let mnemonic = Mnemonic::parse_normalized(mnemonic_phrase)
         .map_err(|e| format!("Invalid BIP-39 mnemonic: {e}"))?;
     let seed = Zeroizing::new(mnemonic.to_seed(""));
-    let path_str = format!("m/84'/{}'/0'/0/{index}", network.coin_type());
+    let path_str = format!("m/84'/{}'/0'/{branch}/{index}", network.coin_type());
     let path = DerivationPath::from_str(&path_str)
         .map_err(|e| format!("Invalid BIP-84 path: {e}"))?;
     let secp = Secp256k1::new();
@@ -148,6 +167,14 @@ fn derive_bip84_key(
     let cpk = CompressedPublicKey(pk);
     let addr = Address::p2wpkh(&cpk, network.to_bitcoin_network());
     Ok((sk, cpk, addr))
+}
+
+fn derive_bip84_key(
+    mnemonic_phrase: &str,
+    network: BtcNetwork,
+    index: u32,
+) -> Result<(SecretKey, CompressedPublicKey, Address), String> {
+    derive_bip84_key_on_branch(mnemonic_phrase, network, 0, index)
 }
 
 /// Builds a spec-compliant BIP-174 unsigned PSBT for P2WPKH inputs and checks network address match.
@@ -272,6 +299,192 @@ pub fn sign_p2wpkh_psbt_and_finalize(
     })
 }
 
+/// Parses any Base64 BIP-174 PSBT into a human-readable verification summary for air-gapped review.
+pub fn inspect_bip174_psbt(psbt_b64: &str, network: BtcNetwork) -> Result<PsbtSummary, String> {
+    let psbt = Psbt::from_str(psbt_b64.trim())
+        .map_err(|e| format!("Invalid BIP-174 Base64 PSBT: {e}"))?;
+    let btc_net = network.to_bitcoin_network();
+
+    let mut all_inputs_known = !psbt.inputs.is_empty();
+    let mut total_in: u64 = 0;
+    let mut signed_inputs: usize = 0;
+    let mut finalized_inputs: usize = 0;
+
+    for (idx, inp) in psbt.inputs.iter().enumerate() {
+        if !inp.partial_sigs.is_empty() || inp.final_script_witness.is_some() {
+            signed_inputs += 1;
+        }
+        if inp.final_script_witness.is_some() {
+            finalized_inputs += 1;
+        }
+        if let Some(wu) = &inp.witness_utxo {
+            total_in = total_in
+                .checked_add(wu.value.to_sat())
+                .ok_or_else(|| "PSBT input value overflow.".to_string())?;
+        } else if let Some(prev_tx) = &inp.non_witness_utxo {
+            let vout = psbt
+                .unsigned_tx
+                .input
+                .get(idx)
+                .map(|i| i.previous_output.vout as usize)
+                .unwrap_or(usize::MAX);
+            if let Some(prev_out) = prev_tx.output.get(vout) {
+                total_in = total_in
+                    .checked_add(prev_out.value.to_sat())
+                    .ok_or_else(|| "PSBT input value overflow.".to_string())?;
+            } else {
+                all_inputs_known = false;
+            }
+        } else {
+            all_inputs_known = false;
+        }
+    }
+
+    let mut outputs = Vec::with_capacity(psbt.unsigned_tx.output.len());
+    let mut total_out: u64 = 0;
+    for out in &psbt.unsigned_tx.output {
+        let sats = out.value.to_sat();
+        total_out = total_out
+            .checked_add(sats)
+            .ok_or_else(|| "PSBT output value overflow.".to_string())?;
+        let address = Address::from_script(&out.script_pubkey, btc_net)
+            .map(|a| a.to_string())
+            .unwrap_or_else(|_| format!("script:{}", out.script_pubkey.to_hex_string()));
+        outputs.push(PsbtOutputSummary {
+            address,
+            value_sats: sats,
+        });
+    }
+
+    let total_input_sats = if all_inputs_known { Some(total_in) } else { None };
+    let fee_sats = total_input_sats.and_then(|tin| tin.checked_sub(total_out));
+    let rbf_enabled = psbt
+        .unsigned_tx
+        .input
+        .iter()
+        .any(|i| i.sequence.is_rbf());
+
+    Ok(PsbtSummary {
+        inputs_count: psbt.inputs.len(),
+        total_input_sats,
+        outputs,
+        total_output_sats: total_out,
+        fee_sats,
+        rbf_enabled,
+        signed_inputs,
+        finalized_inputs,
+    })
+}
+
+/// Signs an imported unsigned BIP-174 PSBT strictly offline using BIP-84 P2WPKH keys
+/// derived inside Zeroizing RAM from the unlocked `.vault` recovery phrase.
+pub fn sign_imported_bip174_psbt(
+    psbt_b64: &str,
+    mnemonic_phrase: &str,
+    network: BtcNetwork,
+) -> Result<SignedTxPackage, String> {
+    let mut psbt = Psbt::from_str(psbt_b64.trim())
+        .map_err(|e| format!("Invalid BIP-174 Base64 PSBT: {e}"))?;
+    if psbt.inputs.is_empty() {
+        return Err("PSBT has zero inputs to sign.".into());
+    }
+
+    let mnemonic = Mnemonic::parse_normalized(mnemonic_phrase)
+        .map_err(|e| format!("Invalid BIP-39 mnemonic: {e}"))?;
+    let seed = Zeroizing::new(mnemonic.to_seed(""));
+    let secp = Secp256k1::new();
+    let root = Xpriv::new_master(network.to_bitcoin_network(), &seed[..])
+        .map_err(|e| format!("BIP-32 master key error: {e}"))?;
+
+    // Derive BIP-84 receive (0/0..20) and change (1/0..20) key ring in memory for script matching.
+    let mut keyring: Vec<(ScriptBuf, SecretKey, CompressedPublicKey)> = Vec::with_capacity(40);
+    for branch in 0..=1_u32 {
+        for index in 0..20_u32 {
+            let path_str = format!("m/84'/{}'/0'/{branch}/{index}", network.coin_type());
+            let path = DerivationPath::from_str(&path_str)
+                .map_err(|e| format!("Invalid BIP-84 path: {e}"))?;
+            let xprv = root
+                .derive_priv(&secp, &path)
+                .map_err(|e| format!("BIP-32 derivation failed: {e}"))?;
+            let sk = xprv.private_key;
+            let pk = bitcoin::secp256k1::PublicKey::from_secret_key(&secp, &sk);
+            let cpk = CompressedPublicKey(pk);
+            let addr = Address::p2wpkh(&cpk, network.to_bitcoin_network());
+            keyring.push((addr.script_pubkey(), sk, cpk));
+        }
+    }
+
+    let mut tx = psbt.unsigned_tx.clone();
+    let mut total_in: u64 = 0;
+
+    for idx in 0..psbt.inputs.len() {
+        let wu = psbt.inputs[idx]
+            .witness_utxo
+            .clone()
+            .ok_or_else(|| format!("PSBT input #{idx} is missing witness_utxo required for SegWit signing."))?;
+        total_in = total_in
+            .checked_add(wu.value.to_sat())
+            .ok_or_else(|| "PSBT input value overflow.".to_string())?;
+
+        let matched = keyring
+            .iter()
+            .find(|(spk, _, _)| *spk == wu.script_pubkey)
+            .ok_or_else(|| {
+                format!(
+                    "PSBT input #{idx} script does not match any BIP-84 receive/change key (0..19) in the unlocked .vault."
+                )
+            })?;
+        let (script_code, sk, cpk) = matched;
+
+        let sighash = {
+            let mut cache = SighashCache::new(&tx);
+            cache
+                .p2wpkh_signature_hash(
+                    idx,
+                    script_code,
+                    wu.value,
+                    EcdsaSighashType::All,
+                )
+                .map_err(|e| format!("BIP-143 sighash error on input {idx}: {e}"))?
+        };
+        let msg = Message::from_digest(sighash.to_byte_array());
+        let raw_sig = secp.sign_ecdsa(&msg, sk);
+        let btc_sig = BtcEcdsaSig::sighash_all(raw_sig);
+        let witness = Witness::p2wpkh(&btc_sig, &cpk.0);
+
+        tx.input[idx].witness = witness.clone();
+        psbt.inputs[idx]
+            .partial_sigs
+            .insert(bitcoin::PublicKey::new(cpk.0), btc_sig);
+        psbt.inputs[idx].final_script_witness = Some(witness);
+    }
+
+    let total_out: u64 = tx.output.iter().map(|o| o.value.to_sat()).sum();
+    let fee_sats = total_in
+        .checked_sub(total_out)
+        .ok_or_else(|| "Invalid PSBT: outputs exceed inputs.".to_string())?;
+    let change_sats = tx
+        .output
+        .iter()
+        .filter(|o| keyring.iter().any(|(spk, _, _)| *spk == o.script_pubkey))
+        .map(|o| o.value.to_sat())
+        .sum();
+
+    let raw_tx_hex = serialize_hex(&tx);
+    let txid = tx.compute_txid().to_string();
+    let vbytes = tx.vsize();
+    let signed_psbt_b64 = psbt.to_string();
+
+    Ok(SignedTxPackage {
+        txid,
+        raw_tx_hex,
+        vbytes,
+        fee_sats,
+        change_sats,
+        psbt_base64: signed_psbt_b64,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -335,5 +548,28 @@ mod tests {
         // Insufficient balance must be rejected cleanly
         let bal_err = select_utxos_and_fee(&utxos, 9_900, 10);
         assert!(bal_err.is_err());
+    }
+
+    #[test]
+    fn imported_psbt_signer_rejects_foreign_wallet_inputs() {
+        let utxos = vec![UtxoInput {
+            txid_hex: "3333333333333333333333333333333333333333333333333333333333333333".into(),
+            vout: 0,
+            value_sats: 100_000,
+            address_index: 0,
+        }];
+        let (psbt, _, _, _) = build_real_bip174_psbt(
+            BIP84_TEST_MNEMONIC,
+            BtcNetwork::Mainnet,
+            &utxos,
+            "bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4",
+            40_000,
+            5,
+        )
+        .expect("build psbt");
+        let foreign_mnemonic =
+            "zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo wrong";
+        let err = sign_imported_bip174_psbt(&psbt.to_string(), foreign_mnemonic, BtcNetwork::Mainnet);
+        assert!(err.is_err());
     }
 }

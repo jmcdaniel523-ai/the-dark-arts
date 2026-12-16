@@ -9,6 +9,7 @@
 //! as a stand-in.
 
 mod advanced_config;
+mod airgap;
 mod app;
 #[allow(dead_code)]
 mod btc_tx;
@@ -50,10 +51,12 @@ mod wallet_hd;
 use std::path::PathBuf;
 
 fn usage() -> &'static str {
-    "The Dark Arts
+    "VeilGate — The Dark Arts
 
-Usage: the-dark-arts [--screenshot <file.png>]
+Usage: the-dark-arts [--airgapped] [--screenshot <file.png>]
 
+  --airgapped               Launch strictly in offline Air-Gapped Signer mode
+                            (disables all outbound networking and opens QR PSBT Signer).
   --screenshot <file.png>   Draw about 120 frames with the window un-focused,
                             write a PNG of the window to <file.png>, then exit.
   -h, --help                Show this message."
@@ -61,10 +64,12 @@ Usage: the-dark-arts [--screenshot <file.png>]
 
 fn main() -> eframe::Result<()> {
     let mut screenshot: Option<PathBuf> = None;
+    let mut airgapped = false;
 
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
+            "--airgapped" => airgapped = true,
             "--screenshot" => match args.next() {
                 Some(path) => screenshot = Some(PathBuf::from(path)),
                 None => {
@@ -87,8 +92,14 @@ fn main() -> eframe::Result<()> {
     let width = sheet.number("rebuild", "window width", 1380.0) as f32;
     let height = sheet.number("rebuild", "window height", 880.0) as f32;
 
+    let window_title = if airgapped {
+        "Mythril Wallet [AIR-GAPPED SIGNER] — The Dark Arts"
+    } else {
+        "VeilGate & Mythril Wallet — The Dark Arts"
+    };
+
     let mut viewport = egui::ViewportBuilder::default()
-        .with_title("VeilGate — The Dark Arts")
+        .with_title(window_title)
         .with_inner_size([width, height])
         .with_min_inner_size([900.0, 600.0])
         .with_visible(true);
@@ -109,8 +120,8 @@ fn main() -> eframe::Result<()> {
     };
 
     eframe::run_native(
-        "VeilGate — The Dark Arts",
+        window_title,
         options,
-        Box::new(move |cc| Ok(Box::new(app::DarkArts::new(cc, screenshot)))),
+        Box::new(move |cc| Ok(Box::new(app::DarkArts::new(cc, screenshot, airgapped)))),
     )
 }
