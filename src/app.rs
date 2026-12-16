@@ -16,6 +16,7 @@ use std::path::PathBuf;
 
 use eframe::egui::{self, Color32, CornerRadius, RichText, Stroke};
 
+use crate::airgap::{self, AirGapUiState, ReassemblyStatus};
 use crate::chain_rpc;
 use crate::clipboard_guard::ClipboardGuard;
 use crate::encrypted_drive::{EncryptedDriveState, InstallMode};
@@ -80,10 +81,12 @@ struct ExplainedSetting {
 }
 
 pub struct DarkArts {
-    // Theme, Lockdown & Panic
+    // Theme, Lockdown, Air-Gap & Panic
     theme_mode: ThemeMode,
     lockdown_active: bool,
     panic_triggered: bool,
+    airgap_mode: bool,
+    airgap_locked_by_cli: bool,
 
     // Connection & Tor Engine
     stage: Stage,
@@ -148,9 +151,10 @@ pub struct DarkArts {
     gpg_workbench_output: String,
     gpg_verify_result: Option<(bool, String)>,
 
-    // Non-Custodial Swap Desk & Hardware PSBT Signer
+    // Non-Custodial Swap Desk & Air-Gapped / Hardware PSBT Signer
     swap_desk: SwapDeskState,
     hw_signer: HardwareSignerState,
+    airgap_ui: AirGapUiState,
 
     // Clipboard Hijack Guard, Memory Shield, Quarantine & Burnable Personas
     clipboard: ClipboardGuard,
@@ -192,7 +196,11 @@ pub struct DarkArts {
 }
 
 impl DarkArts {
-    pub fn new(cc: &eframe::CreationContext<'_>, screenshot_path: Option<PathBuf>) -> Self {
+    pub fn new(
+        cc: &eframe::CreationContext<'_>,
+        screenshot_path: Option<PathBuf>,
+        airgapped: bool,
+    ) -> Self {
         let theme_mode = ThemeMode::SlateCrimson;
         theme::apply_theme(&cc.egui_ctx, theme_mode);
 
@@ -210,14 +218,36 @@ impl DarkArts {
             .unwrap_or_else(|| PathBuf::from("advanced_settings.json"));
         let adv_config = crate::advanced_config::AdvancedConfig::load_or_default(&adv_config_path);
         let p2p_messenger = crate::p2p_messenger::MessengerUiState::new(&vaults_dir);
-        let tor_status = TorDaemonStatus::OfflineStandIn {
-            detail: "Click 'Probe Local Tor / Arti' to verify a live SOCKS5h daemon on 127.0.0.1:9150 or 9050.".into(),
+        let tor_status = if airgapped {
+            TorDaemonStatus::OfflineStandIn {
+                detail: "AIR-GAPPED SIGNER MODE: All outbound networking is disabled for this session.".into(),
+            }
+        } else {
+            TorDaemonStatus::OfflineStandIn {
+                detail: "Click 'Probe Local Tor / Arti' to verify a live SOCKS5h daemon on 127.0.0.1:9150 or 9050.".into(),
+            }
         };
+
+        let mut hw_signer = HardwareSignerState::default();
+        let mut airgap_ui = AirGapUiState::default();
+        if airgapped && screenshot_path.is_some() {
+            // Populate a non-secret Testnet watch-only PSBT QR envelope for visual QA rendering.
+            if let Ok(sample_b64) = hw_signer::build_unsigned_psbt_b64(
+                &hw_signer.destination,
+                50_000,
+                5,
+            ) {
+                hw_signer.exported_psbt_b64 = sample_b64.clone();
+                let _ = airgap_ui.load_export_payload("Unsigned Testnet BIP-174 PSBT", &sample_b64);
+            }
+        }
 
         let mut app = Self {
             theme_mode,
             lockdown_active: false,
             panic_triggered: false,
+            airgap_mode: airgapped,
+            airgap_locked_by_cli: airgapped,
             stage: Stage::Connected,
             bootstrap_percent: 100,
             tor_port_input: "9155".into(),
@@ -240,9 +270,13 @@ impl DarkArts {
             pinned_onions: phishing_shield::default_pinned_directory(),
             mirror_proof_input: String::new(),
             mirror_proof_status: None,
-            level: Level::Safer,
+            level: if airgapped { Level::Safest } else { Level::Safer },
             customised: false,
-            nav: NavSection::OnionBrowser,
+            nav: if airgapped {
+                NavSection::HardwareSigner
+            } else {
+                NavSection::OnionBrowser
+            },
             saved_keys: Vec::new(),
             key_prompt: None,
             key_entry: String::new(),
@@ -264,7 +298,8 @@ impl DarkArts {
             gpg_workbench_output: String::new(),
             gpg_verify_result: None,
             swap_desk: SwapDeskState::default(),
-            hw_signer: HardwareSignerState::default(),
+            hw_signer,
+            airgap_ui,
             clipboard: ClipboardGuard::default(),
             mem_shield: MemoryShieldState::default(),
             quarantine_path_input: String::new(),
@@ -292,7 +327,11 @@ impl DarkArts {
         };
 
         app.navigate("https://duckduckgogg42xjoc72x3sjasowoarfbgcmvfimaftt6twagswzczad.onion/");
-        app.message = None;
+        app.message = if airgapped {
+            Some("Air-Gapped Signer Mode active (--airgapped): all outbound networking disabled.".into())
+        } else {
+            None
+        };
         app
     }
 
@@ -354,7 +393,17 @@ impl DarkArts {
         self.search_results.clear();
         self.search_error = None;
         self.clipboard.clear_now();
-        self.nav = NavSection::OnionBrowser;
+        self.airgap_ui.wipe_sensitive();
+        self.hw_signer.exported_psbt_b64.clear();
+        self.hw_signer.signed_tx_hex.clear();
+        self.hw_signer.signed_txid.clear();
+        self.hw_signer.imported_signed_b64.clear();
+        self.hw_signer.verify_result = None;
+        self.nav = if self.airgap_mode {
+            NavSection::HardwareSigner
+        } else {
+            NavSection::OnionBrowser
+        };
         self.message = Some(
             "PANIC WIPE EXECUTED: All tabs closed, clipboard cleared, encrypted drive unmounted, and every .vault + GPG key zeroized from RAM.".into(),
         );
@@ -387,6 +436,33 @@ impl DarkArts {
                 js.enabled = false;
             }
             self.message = Some("Returned to Safer (Level 2) balanced privacy mode.".into());
+        }
+    }
+
+    fn set_airgap_mode(&mut self, enable: bool) {
+        if self.airgap_locked_by_cli && !enable {
+            self.message = Some(
+                "Air-Gapped Signer Mode is locked by --airgapped. Restart without --airgapped to re-enable networking.".into(),
+            );
+            return;
+        }
+        self.airgap_mode = enable;
+        if enable {
+            self.managed_tor.stop();
+            self.live_page = None;
+            self.live_page_error = None;
+            self.tor_status = TorDaemonStatus::OfflineStandIn {
+                detail: "AIR-GAPPED SIGNER MODE: All outbound networking disabled.".into(),
+            };
+            self.level = Level::Safest;
+            self.message = Some(
+                "Air-Gapped Signer Mode ACTIVE: Managed Tor stopped and all outbound networking blocked.".into(),
+            );
+        } else {
+            self.tor_status = TorDaemonStatus::OfflineStandIn {
+                detail: "Networking re-enabled. Probe or start Tor before making outbound requests.".into(),
+            };
+            self.message = Some("Air-Gapped Signer Mode disabled.".into());
         }
     }
 
@@ -439,6 +515,14 @@ impl DarkArts {
     }
 
     fn run_tor_search(&mut self) {
+        if self.search_engine != SearchEngine::VerifiedDirectory {
+            if let Err(blocked) = airgap::ensure_network_allowed(self.airgap_mode, "Live Tor .onion Search") {
+                self.search_results.clear();
+                self.search_error = Some(blocked.clone());
+                self.message = Some(blocked);
+                return;
+            }
+        }
         let port = self.tor_port_input.trim().parse::<u16>().unwrap_or(9155);
         if self.search_engine != SearchEngine::VerifiedDirectory && !self.tor_status.is_live() {
             self.tor_status = tor_engine::detect_local_tor(port);
@@ -470,6 +554,11 @@ impl DarkArts {
     }
 
     fn fetch_live_page(&mut self, url: &str) {
+        if let Err(blocked) = airgap::ensure_network_allowed(self.airgap_mode, "Fetch Live Page Over Tor") {
+            self.live_page_error = Some(blocked.clone());
+            self.message = Some(blocked);
+            return;
+        }
         let port = self.tor_port_input.trim().parse::<u16>().unwrap_or(9150);
         if !self.tor_status.is_live() {
             self.tor_status = tor_engine::detect_local_tor(port);
@@ -497,6 +586,36 @@ impl DarkArts {
 
     fn draw_top_chrome(&mut self, _ctx: &egui::Context, ui: &mut egui::Ui) {
         let p = theme::palette(self.theme_mode);
+
+        if self.airgap_mode {
+            egui::Frame::NONE
+                .fill(p.danger_soft)
+                .stroke(Stroke::new(1.0_f32, p.accent_glow))
+                .corner_radius(CornerRadius::same(8))
+                .inner_margin(egui::Margin::symmetric(12, 6))
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            RichText::new("AIR-GAPPED SIGNER ACTIVE · ALL NETWORKING DISABLED · QR & MICROSD .PSBT ONLY")
+                                .strong()
+                                .size(11.5)
+                                .color(p.accent_glow),
+                        );
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if self.airgap_locked_by_cli {
+                                ui.label(
+                                    RichText::new("CLI LOCKED (--airgapped)")
+                                        .size(11.0)
+                                        .color(p.text_secondary),
+                                );
+                            } else if ui.small_button("Exit Air-Gap").clicked() {
+                                self.set_airgap_mode(false);
+                            }
+                        });
+                    });
+                });
+            ui.add_space(6.0);
+        }
 
         // Row 1: Brand + Tabs + Panic Key + New Identity
         ui.horizontal(|ui| {
@@ -557,6 +676,8 @@ impl DarkArts {
             let shield = phishing_shield::inspect_url(&self.address_bar, &self.pinned_onions);
             let (trust_text, trust_fg, trust_bg) = if self.panic_triggered {
                 ("PANIC SEALED", p.danger, p.danger_soft)
+            } else if self.airgap_mode {
+                ("AIR-GAPPED · ZERO NETWORK", p.ok, p.ok_soft)
             } else {
                 match shield.verdict {
                     ShieldVerdict::VerifiedPinned => ("PINNED .ONION V3 · E2E", p.ok, p.ok_soft),
@@ -655,7 +776,7 @@ impl DarkArts {
         self.nav_button(ui, NavSection::GpgKeyVault, "GPG Key Vault & PGP");
         self.nav_button(ui, NavSection::EncryptedMessenger, "Zero-Server P2P Messenger");
         self.nav_button(ui, NavSection::SwapDesk, "Non-Custodial Swap");
-        self.nav_button(ui, NavSection::HardwareSigner, "Hardware PSBT Signer");
+        self.nav_button(ui, NavSection::HardwareSigner, "Air-Gapped QR & PSBT");
         self.nav_button(ui, NavSection::EncryptedDrive, "Encrypted Drive Setup");
 
         ui.add_space(8.0);
@@ -672,12 +793,20 @@ impl DarkArts {
                 ui.label(RichText::new("LIVE SECURITY POSTURE").size(10.5).color(p.text_muted));
                 ui.label(format!("Level: {}", self.level.name()));
                 ui.label(
-                    RichText::new(if self.tor_status.is_live() {
+                    RichText::new(if self.airgap_mode {
+                        "Network: AIR-GAPPED (OFF)"
+                    } else if self.tor_status.is_live() {
                         "Tor: Live SOCKS5h"
                     } else {
                         "Tor: Stand-In Ready"
                     })
-                    .color(if self.tor_status.is_live() { p.ok } else { p.text_secondary }),
+                    .color(if self.airgap_mode {
+                        p.accent_glow
+                    } else if self.tor_status.is_live() {
+                        p.ok
+                    } else {
+                        p.text_secondary
+                    }),
                 );
                 ui.label(RichText::new("Panic: Ctrl+Shift+Bksp").size(11.0).color(p.text_muted));
             });
@@ -723,15 +852,23 @@ impl DarkArts {
                     ui.label("Port:");
                     ui.add(egui::TextEdit::singleline(&mut self.tor_port_input).desired_width(56.0));
                     if ui.button("Start Managed Tor").clicked() {
-                        match self.managed_tor.start() {
-                            Ok(m) => self.message = Some(m),
-                            Err(e) => self.message = Some(e),
+                        match airgap::ensure_network_allowed(self.airgap_mode, "Start Managed Tor") {
+                            Ok(()) => match self.managed_tor.start() {
+                                Ok(m) => self.message = Some(m),
+                                Err(e) => self.message = Some(e),
+                            },
+                            Err(blocked) => self.message = Some(blocked),
                         }
                     }
                     if ui.button("Probe Local Tor / Arti").clicked() {
-                        let port = self.tor_port_input.trim().parse::<u16>().unwrap_or(9150);
-                        self.tor_status = tor_engine::detect_local_tor(port);
-                        self.message = Some(self.tor_status.summary());
+                        match airgap::ensure_network_allowed(self.airgap_mode, "Probe Local Tor / Arti") {
+                            Ok(()) => {
+                                let port = self.tor_port_input.trim().parse::<u16>().unwrap_or(9150);
+                                self.tor_status = tor_engine::detect_local_tor(port);
+                                self.message = Some(self.tor_status.summary());
+                            }
+                            Err(blocked) => self.message = Some(blocked),
+                        }
                     }
                     if ui.button("Fetch Live Page Over Tor").clicked() {
                         let url = self.address_bar.clone();
@@ -1327,7 +1464,9 @@ impl DarkArts {
                                             ));
                                         }
                                         if asset.symbol == "BTC" && ui.small_button("Sync Over Tor").clicked() {
-                                            if let Some(ep) = &active_tor_ep {
+                                            if let Err(blocked) = airgap::ensure_network_allowed(self.airgap_mode, "Tor Electrum Balance Sync") {
+                                                status_msg = Some(blocked);
+                                            } else if let Some(ep) = &active_tor_ep {
                                                 match chain_rpc::fetch_btc_balance_over_tor(
                                                     ep,
                                                     &asset.receive_address,
@@ -1683,21 +1822,26 @@ impl DarkArts {
                     ui.label("Monero .onion / Tor Node:");
                     ui.add(egui::TextEdit::singleline(&mut self.monero_node_input).desired_width(240.0));
                     if ui.button("Probe Monero RPC Over Tor").clicked() {
-                        let port = self.tor_port_input.trim().parse::<u16>().unwrap_or(9150);
-                        if !self.tor_status.is_live() {
-                            self.tor_status = tor_engine::detect_local_tor(port);
-                        }
-                        if let Some(ep) = self.tor_status.active_endpoint().map(|s| s.to_string()) {
-                            let (h, p_num) = match self.monero_node_input.rsplit_once(':') {
-                                Some((host, prt)) => (host.trim(), prt.trim().parse::<u16>().unwrap_or(18081)),
-                                None => (self.monero_node_input.trim(), 18081),
-                            };
-                            match chain_rpc::probe_monero_onion_node(&ep, h, p_num) {
-                                Ok(m) => self.monero_node_status = Some(m),
-                                Err(e) => self.monero_node_status = Some(e),
-                            }
+                        if let Err(blocked) = airgap::ensure_network_allowed(self.airgap_mode, "Probe Monero RPC Over Tor") {
+                            self.monero_node_status = Some(blocked.clone());
+                            self.message = Some(blocked);
                         } else {
-                            self.monero_node_status = Some("Start or probe a live Tor SOCKS5h daemon first.".into());
+                            let port = self.tor_port_input.trim().parse::<u16>().unwrap_or(9150);
+                            if !self.tor_status.is_live() {
+                                self.tor_status = tor_engine::detect_local_tor(port);
+                            }
+                            if let Some(ep) = self.tor_status.active_endpoint().map(|s| s.to_string()) {
+                                let (h, p_num) = match self.monero_node_input.rsplit_once(':') {
+                                    Some((host, prt)) => (host.trim(), prt.trim().parse::<u16>().unwrap_or(18081)),
+                                    None => (self.monero_node_input.trim(), 18081),
+                                };
+                                match chain_rpc::probe_monero_onion_node(&ep, h, p_num) {
+                                    Ok(m) => self.monero_node_status = Some(m),
+                                    Err(e) => self.monero_node_status = Some(e),
+                                }
+                            } else {
+                                self.monero_node_status = Some("Start or probe a live Tor SOCKS5h daemon first.".into());
+                            }
                         }
                     }
                 });
@@ -1821,162 +1965,726 @@ impl DarkArts {
             });
     }
 
-    fn draw_hardware_signer(&mut self, ui: &mut egui::Ui) {
+    fn draw_hardware_signer(&mut self, ctx: &egui::Context, ui: &mut egui::Ui) {
         let p = theme::palette(self.theme_mode);
+        self.airgap_ui.tick_animation(ctx);
 
-        ui.heading("v0.2 Audited rust-bitcoin BIP-174 PSBT & SegWit Signer");
+        ui.heading("Air-Gapped Cold Signer & Animated QR BIP-174 PSBT Engine");
         ui.label(
-            RichText::new("Defaults to Bitcoin Testnet for safety. Build spec-compliant BIP-174 PSBTs for hardware wallets (Coldcard, SeedSigner, Ledger, Trezor) or sign P2WPKH offline using your unlocked .vault mnemonic and broadcast strictly over Tor Electrum.")
+            RichText::new("Zero-network offline signing workflow. Build unsigned BIP-174 PSBTs on an online watch-only device, transfer via animated ARCGAP1 QR codes or binary microSD .psbt files, verify every destination and fee offline, sign inside an unlocked .vault in Zeroizing RAM, and return the signed TX via QR or microSD to broadcast strictly over Tor Electrum.")
                 .color(p.text_secondary),
         );
         ui.add_space(8.0);
 
-        egui::Frame::NONE
-            .fill(p.surface_bg)
-            .stroke(Stroke::new(1.0_f32, p.border_strong))
-            .corner_radius(CornerRadius::same(10))
-            .inner_margin(egui::Margin::same(14))
-            .show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.label("Network:");
-                    ui.selectable_value(&mut self.hw_signer.network, crate::btc_tx::BtcNetwork::Testnet, "Testnet (Safe Default)");
-                    ui.selectable_value(&mut self.hw_signer.network, crate::btc_tx::BtcNetwork::Signet, "Signet");
-                    ui.checkbox(&mut self.hw_signer.mainnet_opt_in, "Enable Mainnet");
-                    if self.hw_signer.mainnet_opt_in {
-                        ui.selectable_value(&mut self.hw_signer.network, crate::btc_tx::BtcNetwork::Mainnet, "Mainnet");
-                    } else if self.hw_signer.network == crate::btc_tx::BtcNetwork::Mainnet {
-                        self.hw_signer.network = crate::btc_tx::BtcNetwork::Testnet;
-                    }
-                });
-                ui.horizontal(|ui| {
-                    ui.label("UTXO TXID:");
-                    ui.add(egui::TextEdit::singleline(&mut self.hw_signer.utxo_txid).desired_width(340.0));
-                    ui.label("Vout:");
-                    ui.add(egui::TextEdit::singleline(&mut self.hw_signer.utxo_vout).desired_width(40.0));
-                    ui.label("UTXO Sats:");
-                    ui.add(egui::TextEdit::singleline(&mut self.hw_signer.utxo_value_sats).desired_width(90.0));
-                });
-                ui.horizontal(|ui| {
-                    ui.label("Destination (tb1.../bc1...):");
-                    ui.add(egui::TextEdit::singleline(&mut self.hw_signer.destination).desired_width(340.0));
-                });
-                ui.horizontal(|ui| {
-                    ui.label("Amount (sats):");
-                    ui.add(egui::TextEdit::singleline(&mut self.hw_signer.amount_sats).desired_width(110.0));
-                    ui.label("Fee (sat/vB):");
-                    ui.add(egui::TextEdit::singleline(&mut self.hw_signer.fee_rate_sat_vb).desired_width(70.0));
-                    if ui.button("Build & Sign BIP-174 PSBT").clicked() {
-                        let sats = self.hw_signer.amount_sats.trim().parse::<u64>().unwrap_or(0);
-                        let fee = self.hw_signer.fee_rate_sat_vb.trim().parse::<u64>().unwrap_or(5);
-                        let vout = self.hw_signer.utxo_vout.trim().parse::<u32>().unwrap_or(0);
-                        let utxo_val = self.hw_signer.utxo_value_sats.trim().parse::<u64>().unwrap_or(0);
-                        let mnemonic_opt: Option<String> = self
-                            .vault_entries
-                            .iter()
-                            .find_map(|v| v.unlocked.as_ref())
-                            .map(|p| p.recovery_phrase.clone());
-                        if let Some(mnemonic) = mnemonic_opt {
-                            let utxos = vec![crate::btc_tx::UtxoInput {
-                                txid_hex: self.hw_signer.utxo_txid.clone(),
-                                vout,
-                                value_sats: utxo_val,
-                                address_index: 0,
-                            }];
-                            match crate::btc_tx::sign_p2wpkh_psbt_and_finalize(
-                                &mnemonic,
-                                self.hw_signer.network,
-                                &utxos,
-                                &self.hw_signer.destination,
-                                sats,
-                                fee,
-                            ) {
-                                Ok(pkg) => {
-                                    self.hw_signer.exported_psbt_b64 = pkg.psbt_base64;
-                                    self.hw_signer.signed_tx_hex = pkg.raw_tx_hex;
-                                    self.hw_signer.signed_txid = pkg.txid.clone();
-                                    self.message = Some(format!(
-                                        "Signed P2WPKH tx {} ({} vB, fee {} sats, change {} sats).",
-                                        pkg.txid, pkg.vbytes, pkg.fee_sats, pkg.change_sats
-                                    ));
-                                }
-                                Err(e) => self.message = Some(e),
-                            }
+        egui::ScrollArea::vertical().show(ui, |ui| {
+            // Card 0: Air-Gapped Signer Kill-Switch Bar
+            egui::Frame::NONE
+                .fill(if self.airgap_mode { p.danger_soft } else { p.surface_bg })
+                .stroke(Stroke::new(
+                    1.0_f32,
+                    if self.airgap_mode { p.accent_glow } else { p.border_strong },
+                ))
+                .corner_radius(CornerRadius::same(10))
+                .inner_margin(egui::Margin::same(12))
+                .show(ui, |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        let status_lbl = if self.airgap_mode {
+                            "AIR-GAPPED SIGNER MODE: ACTIVE (ALL NETWORKING BLOCKED)"
                         } else {
-                            match hw_signer::build_unsigned_psbt_b64(&self.hw_signer.destination, sats, fee) {
-                                Ok(b64) => {
-                                    self.hw_signer.exported_psbt_b64 = b64;
-                                    self.message = Some("Unlock .vault for full rust-bitcoin signing; generated unsigned PSBT envelope.".into());
+                            "ONLINE / WATCH-ONLY MODE (TOR BROADCAST AVAILABLE)"
+                        };
+                        ui.label(
+                            RichText::new(status_lbl)
+                                .strong()
+                                .color(if self.airgap_mode { p.accent_glow } else { p.ok }),
+                        );
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if self.airgap_locked_by_cli {
+                                ui.label(
+                                    RichText::new("Locked by --airgapped CLI flag")
+                                        .size(11.5)
+                                        .color(p.text_secondary),
+                                );
+                            } else {
+                                let btn_lbl = if self.airgap_mode {
+                                    "Disable Air-Gap Mode"
+                                } else {
+                                    "Enable Air-Gapped Signer Mode (Kill Network)"
+                                };
+                                if ui.button(btn_lbl).clicked() {
+                                    let next = !self.airgap_mode;
+                                    self.set_airgap_mode(next);
                                 }
-                                Err(e) => self.message = Some(e),
                             }
-                        }
-                    }
+                        });
+                    });
+                    ui.label(
+                        RichText::new("CLI tip: launch with --airgapped on an offline laptop or Clean OS Live USB to permanently disable Tor, Electrum RPC, Monero RPC, and live browser fetches for the entire session.")
+                            .size(11.5)
+                            .color(p.text_muted),
+                    );
                 });
 
-                if !self.hw_signer.exported_psbt_b64.is_empty() {
-                    ui.add_space(6.0);
-                    ui.label(RichText::new("BIP-174 PSBT (Base64):").strong());
-                    ui.label(RichText::new(&self.hw_signer.exported_psbt_b64).monospace().size(11.0));
-                    ui.horizontal(|ui| {
-                        if ui.small_button("Copy PSBT (30s Guard)").clicked() {
-                            let val = self.hw_signer.exported_psbt_b64.clone();
-                            self.copy_guarded("BIP-174 PSBT", &val);
+            ui.add_space(10.0);
+
+            // Card 1: Step 1 — Build Unsigned PSBT or Build & Sign Locally
+            egui::Frame::NONE
+                .fill(p.surface_bg)
+                .stroke(Stroke::new(1.0_f32, p.border_strong))
+                .corner_radius(CornerRadius::same(10))
+                .inner_margin(egui::Margin::same(14))
+                .show(ui, |ui| {
+                    ui.set_min_width(ui.available_width());
+                    ui.label(
+                        RichText::new("1. Build BIP-174 PSBT (Watch-Only Unsigned Export or Direct Local Sign)")
+                            .strong()
+                            .color(p.accent_glow),
+                    );
+                    ui.add_space(4.0);
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label("Network:");
+                        ui.selectable_value(&mut self.hw_signer.network, crate::btc_tx::BtcNetwork::Testnet, "Testnet (Safe Default)");
+                        ui.selectable_value(&mut self.hw_signer.network, crate::btc_tx::BtcNetwork::Signet, "Signet");
+                        ui.checkbox(&mut self.hw_signer.mainnet_opt_in, "Enable Mainnet");
+                        if self.hw_signer.mainnet_opt_in {
+                            ui.selectable_value(&mut self.hw_signer.network, crate::btc_tx::BtcNetwork::Mainnet, "Mainnet");
+                        } else if self.hw_signer.network == crate::btc_tx::BtcNetwork::Mainnet {
+                            self.hw_signer.network = crate::btc_tx::BtcNetwork::Testnet;
                         }
-                        if !self.hw_signer.signed_tx_hex.is_empty()
-                            && ui.small_button("Broadcast Raw Tx via Tor Electrum").clicked()
-                        {
-                            let host = if self.hw_signer.network == crate::btc_tx::BtcNetwork::Mainnet {
-                                "electrum.blockstream.info"
+                    });
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label("UTXO TXID:");
+                        ui.add(egui::TextEdit::singleline(&mut self.hw_signer.utxo_txid).desired_width(340.0));
+                        ui.label("Vout:");
+                        ui.add(egui::TextEdit::singleline(&mut self.hw_signer.utxo_vout).desired_width(40.0));
+                        ui.label("UTXO Sats:");
+                        ui.add(egui::TextEdit::singleline(&mut self.hw_signer.utxo_value_sats).desired_width(90.0));
+                    });
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label("Destination (tb1.../bc1...):");
+                        ui.add(egui::TextEdit::singleline(&mut self.hw_signer.destination).desired_width(340.0));
+                    });
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label("Amount (sats):");
+                        ui.add(egui::TextEdit::singleline(&mut self.hw_signer.amount_sats).desired_width(110.0));
+                        ui.label("Fee (sat/vB):");
+                        ui.add(egui::TextEdit::singleline(&mut self.hw_signer.fee_rate_sat_vb).desired_width(70.0));
+
+                        if ui.button("Build Unsigned PSBT -> QR").clicked() {
+                            let sats = self.hw_signer.amount_sats.trim().parse::<u64>().unwrap_or(0);
+                            let fee = self.hw_signer.fee_rate_sat_vb.trim().parse::<u64>().unwrap_or(5);
+                            let vout = self.hw_signer.utxo_vout.trim().parse::<u32>().unwrap_or(0);
+                            let utxo_val = self.hw_signer.utxo_value_sats.trim().parse::<u64>().unwrap_or(0);
+                            let mnemonic_opt: Option<String> = self
+                                .vault_entries
+                                .iter()
+                                .find_map(|v| v.unlocked.as_ref())
+                                .map(|pl| pl.recovery_phrase.clone());
+
+                            let built = if let Some(mnemonic) = mnemonic_opt {
+                                let utxos = vec![crate::btc_tx::UtxoInput {
+                                    txid_hex: self.hw_signer.utxo_txid.clone(),
+                                    vout,
+                                    value_sats: utxo_val,
+                                    address_index: 0,
+                                }];
+                                crate::btc_tx::build_real_bip174_psbt(
+                                    &mnemonic,
+                                    self.hw_signer.network,
+                                    &utxos,
+                                    &self.hw_signer.destination,
+                                    sats,
+                                    fee,
+                                )
+                                .map(|(psbt, _, fee_sats, change_sats)| {
+                                    (
+                                        psbt.to_string(),
+                                        format!("Built unsigned BIP-174 PSBT (fee {fee_sats} sats, change {change_sats} sats) and loaded animated QR."),
+                                    )
+                                })
                             } else {
-                                "testnet.aranguren.org"
+                                hw_signer::build_unsigned_psbt_b64(&self.hw_signer.destination, sats, fee).map(|b64| {
+                                    (
+                                        b64,
+                                        "Built watch-only unsigned PSBT envelope and loaded animated QR (unlock .vault for full UTXO script binding).".into(),
+                                    )
+                                })
                             };
-                            let port = if self.hw_signer.network == crate::btc_tx::BtcNetwork::Mainnet {
-                                50002
+
+                            match built {
+                                Ok((b64, msg)) => {
+                                    self.hw_signer.exported_psbt_b64 = b64.clone();
+                                    self.hw_signer.signed_tx_hex.clear();
+                                    self.hw_signer.signed_txid.clear();
+                                    match self.airgap_ui.load_export_payload("Unsigned BIP-174 PSBT", &b64) {
+                                        Ok(n) => self.message = Some(format!("{msg} [{n} QR frame(s)]")),
+                                        Err(e) => self.message = Some(e),
+                                    }
+                                }
+                                Err(e) => self.message = Some(e),
+                            }
+                        }
+
+                        if ui.button("Build & Sign Locally -> QR").clicked() {
+                            let sats = self.hw_signer.amount_sats.trim().parse::<u64>().unwrap_or(0);
+                            let fee = self.hw_signer.fee_rate_sat_vb.trim().parse::<u64>().unwrap_or(5);
+                            let vout = self.hw_signer.utxo_vout.trim().parse::<u32>().unwrap_or(0);
+                            let utxo_val = self.hw_signer.utxo_value_sats.trim().parse::<u64>().unwrap_or(0);
+                            let mnemonic_opt: Option<String> = self
+                                .vault_entries
+                                .iter()
+                                .find_map(|v| v.unlocked.as_ref())
+                                .map(|pl| pl.recovery_phrase.clone());
+                            if let Some(mnemonic) = mnemonic_opt {
+                                let utxos = vec![crate::btc_tx::UtxoInput {
+                                    txid_hex: self.hw_signer.utxo_txid.clone(),
+                                    vout,
+                                    value_sats: utxo_val,
+                                    address_index: 0,
+                                }];
+                                match crate::btc_tx::sign_p2wpkh_psbt_and_finalize(
+                                    &mnemonic,
+                                    self.hw_signer.network,
+                                    &utxos,
+                                    &self.hw_signer.destination,
+                                    sats,
+                                    fee,
+                                ) {
+                                    Ok(pkg) => {
+                                        self.hw_signer.exported_psbt_b64 = pkg.psbt_base64;
+                                        self.hw_signer.signed_tx_hex = pkg.raw_tx_hex.clone();
+                                        self.hw_signer.signed_txid = pkg.txid.clone();
+                                        let _ = self.airgap_ui.load_export_payload(
+                                            "Finalized Signed Raw TX (Hex)",
+                                            &pkg.raw_tx_hex,
+                                        );
+                                        self.message = Some(format!(
+                                            "Signed P2WPKH tx {} ({} vB, fee {} sats, change {} sats). Loaded into QR Exporter.",
+                                            pkg.txid, pkg.vbytes, pkg.fee_sats, pkg.change_sats
+                                        ));
+                                    }
+                                    Err(e) => self.message = Some(e),
+                                }
                             } else {
-                                51002
-                            };
-                            match crate::chain_rpc::broadcast_raw_tx_over_tor(
-                                &self.tor_port_input,
-                                host,
-                                port,
-                                &self.hw_signer.signed_tx_hex,
-                            ) {
-                                Ok(txid) => {
-                                    self.hw_signer.broadcast_status =
-                                        Some(format!("Broadcast succeeded via Tor Electrum! TXID: {txid}"));
-                                }
-                                Err(e) => {
-                                    self.hw_signer.broadcast_status = Some(format!("Broadcast error: {e}"));
-                                }
+                                self.message = Some("Unlock a .vault container first to sign offline in Zeroizing RAM.".into());
                             }
                         }
                     });
-                }
+                });
 
-                if let Some(bstatus) = &self.hw_signer.broadcast_status {
-                    ui.label(RichText::new(bstatus).color(p.accent_glow));
-                }
+            ui.add_space(10.0);
 
-                ui.add_space(10.0);
-                ui.label(RichText::new("Import & Verify Signed PSBT from Hardware Wallet:").strong());
-                ui.horizontal(|ui| {
-                    ui.add(
-                        egui::TextEdit::singleline(&mut self.hw_signer.imported_signed_b64)
-                            .hint_text("Paste returned Base64 PSBT (starts with cHNidP8...)"),
+            // Card 2: Step 2 — Animated QR Code & microSD .psbt Exporter
+            egui::Frame::NONE
+                .fill(p.surface_bg)
+                .stroke(Stroke::new(1.0_f32, p.border_strong))
+                .corner_radius(CornerRadius::same(10))
+                .inner_margin(egui::Margin::same(14))
+                .show(ui, |ui| {
+                    ui.set_min_width(ui.available_width());
+                    ui.label(
+                        RichText::new("2. Animated QR Code & microSD .psbt Exporter (ARCGAP1 Protocol)")
+                            .strong()
+                            .color(p.accent_glow),
                     );
-                    if ui.button("Validate Signed PSBT").clicked() {
-                        match hw_signer::validate_psbt_b64(&self.hw_signer.imported_signed_b64) {
-                            Ok(summary) => {
-                                self.hw_signer.verify_result = Some(summary);
+                    ui.add_space(6.0);
+
+                    ui.horizontal(|ui| {
+                        // Left: Scannable QR Code Frame
+                        let qr_box_size = egui::vec2(236.0, 236.0);
+                        match self.airgap_ui.ensure_current_qr_texture(ctx) {
+                            Ok(Some(tex_id)) => {
+                                egui::Frame::NONE
+                                    .fill(Color32::WHITE)
+                                    .stroke(Stroke::new(2.0_f32, p.accent_glow))
+                                    .corner_radius(CornerRadius::same(8))
+                                    .inner_margin(egui::Margin::same(6))
+                                    .show(ui, |ui| {
+                                        ui.add(
+                                            egui::Image::new((tex_id, qr_box_size))
+                                                .fit_to_exact_size(qr_box_size),
+                                        );
+                                    });
                             }
-                            Err(e) => self.hw_signer.verify_result = Some(e),
+                            Ok(None) => {
+                                egui::Frame::NONE
+                                    .fill(p.elevated_bg)
+                                    .stroke(Stroke::new(1.0_f32, p.border_subtle))
+                                    .corner_radius(CornerRadius::same(8))
+                                    .inner_margin(egui::Margin::same(12))
+                                    .show(ui, |ui| {
+                                        ui.set_min_size(qr_box_size);
+                                        ui.vertical_centered(|ui| {
+                                            ui.add_space(80.0);
+                                            ui.label(
+                                                RichText::new("No QR Payload Loaded")
+                                                    .strong()
+                                                    .color(p.text_secondary),
+                                            );
+                                            ui.label(
+                                                RichText::new("Build an Unsigned PSBT or sign an imported PSBT to render scannable QR frames.")
+                                                    .size(11.5)
+                                                    .color(p.text_muted),
+                                            );
+                                        });
+                                    });
+                            }
+                            Err(e) => {
+                                ui.label(RichText::new(format!("QR render error: {e}")).color(p.danger));
+                            }
                         }
+
+                        ui.add_space(14.0);
+
+                        // Right: QR Playback, Payload Switcher, File Export & Broadcast
+                        ui.vertical(|ui| {
+                            let total_frames = self.airgap_ui.qr_frames.len();
+                            if total_frames > 0 {
+                                ui.label(
+                                    RichText::new(format!(
+                                        "Active QR: {}  |  Frame {} of {}",
+                                        self.airgap_ui.qr_payload_label,
+                                        self.airgap_ui.qr_frame_idx + 1,
+                                        total_frames
+                                    ))
+                                    .strong()
+                                    .color(p.text_primary),
+                                );
+                            } else {
+                                ui.label(
+                                    RichText::new("Active QR: Waiting for PSBT or Signed TX")
+                                        .color(p.text_secondary),
+                                );
+                            }
+
+                            ui.add_space(4.0);
+                            ui.horizontal_wrapped(|ui| {
+                                if !self.hw_signer.exported_psbt_b64.is_empty()
+                                    && ui.small_button("Show PSBT QR").clicked()
+                                {
+                                    let val = self.hw_signer.exported_psbt_b64.clone();
+                                    if let Err(e) = self.airgap_ui.load_export_payload("BIP-174 PSBT (Base64)", &val) {
+                                        self.message = Some(e);
+                                    }
+                                }
+                                if !self.hw_signer.signed_tx_hex.is_empty()
+                                    && ui.small_button("Show Signed Raw TX QR").clicked()
+                                {
+                                    let val = self.hw_signer.signed_tx_hex.clone();
+                                    if let Err(e) = self.airgap_ui.load_export_payload("Finalized Signed Raw TX (Hex)", &val) {
+                                        self.message = Some(e);
+                                    }
+                                }
+                                if total_frames > 1 {
+                                    if ui.small_button("Prev").clicked() {
+                                        self.airgap_ui.qr_playing = false;
+                                        self.airgap_ui.qr_frame_idx = if self.airgap_ui.qr_frame_idx == 0 {
+                                            total_frames - 1
+                                        } else {
+                                            self.airgap_ui.qr_frame_idx - 1
+                                        };
+                                    }
+                                    let play_lbl = if self.airgap_ui.qr_playing { "Pause" } else { "Play" };
+                                    if ui.small_button(play_lbl).clicked() {
+                                        self.airgap_ui.qr_playing = !self.airgap_ui.qr_playing;
+                                    }
+                                    if ui.small_button("Next").clicked() {
+                                        self.airgap_ui.qr_playing = false;
+                                        self.airgap_ui.qr_frame_idx = (self.airgap_ui.qr_frame_idx + 1) % total_frames;
+                                    }
+                                    ui.add(
+                                        egui::Slider::new(&mut self.airgap_ui.qr_fps, 1.0..=6.0)
+                                            .text("FPS")
+                                            .max_decimals(1),
+                                    );
+                                }
+                            });
+
+                            ui.add_space(8.0);
+                            ui.horizontal_wrapped(|ui| {
+                                ui.label("QR PNG:");
+                                ui.add(
+                                    egui::TextEdit::singleline(&mut self.airgap_ui.qr_export_png_path)
+                                        .desired_width(210.0),
+                                );
+                                if ui.small_button("Save Current QR PNG").clicked() {
+                                    if let Some(frame) = self.airgap_ui.current_frame() {
+                                        let out = PathBuf::from(self.airgap_ui.qr_export_png_path.trim());
+                                        match airgap::save_qr_png(frame, &out) {
+                                            Ok(()) => {
+                                                self.airgap_ui.status_msg = Some(format!(
+                                                    "Saved scannable QR PNG to {}",
+                                                    out.display()
+                                                ));
+                                            }
+                                            Err(e) => self.airgap_ui.status_msg = Some(e),
+                                        }
+                                    } else {
+                                        self.airgap_ui.status_msg = Some("No QR frame loaded to export.".into());
+                                    }
+                                }
+                            });
+
+                            ui.horizontal_wrapped(|ui| {
+                                ui.label("microSD .psbt:");
+                                ui.add(
+                                    egui::TextEdit::singleline(&mut self.airgap_ui.psbt_export_file_path)
+                                        .desired_width(210.0),
+                                );
+                                if ui.small_button("Export Binary .psbt").clicked() {
+                                    if self.hw_signer.exported_psbt_b64.is_empty() {
+                                        self.airgap_ui.status_msg = Some("Build or sign a PSBT first before exporting.".into());
+                                    } else {
+                                        let out = PathBuf::from(self.airgap_ui.psbt_export_file_path.trim());
+                                        match airgap::export_psbt_file(&self.hw_signer.exported_psbt_b64, &out) {
+                                            Ok(bytes) => {
+                                                self.airgap_ui.status_msg = Some(format!(
+                                                    "Exported {bytes}-byte binary BIP-174 .psbt to {} (Coldcard/Sparrow compatible).",
+                                                    out.display()
+                                                ));
+                                            }
+                                            Err(e) => self.airgap_ui.status_msg = Some(e),
+                                        }
+                                    }
+                                }
+                            });
+
+                            ui.add_space(8.0);
+                            ui.horizontal_wrapped(|ui| {
+                                if !self.hw_signer.exported_psbt_b64.is_empty()
+                                    && ui.small_button("Copy PSBT (30s Guard)").clicked()
+                                {
+                                    let val = self.hw_signer.exported_psbt_b64.clone();
+                                    self.copy_guarded("BIP-174 PSBT", &val);
+                                }
+                                if !self.airgap_ui.qr_frames.is_empty()
+                                    && ui.small_button("Copy All QR Frames").clicked()
+                                {
+                                    let all = self.airgap_ui.qr_frames.join("\n");
+                                    self.copy_guarded("ARCGAP1 QR Frames", &all);
+                                }
+                                if !self.hw_signer.signed_tx_hex.is_empty()
+                                    && ui.small_button("Copy Raw TX Hex (30s Guard)").clicked()
+                                {
+                                    let val = self.hw_signer.signed_tx_hex.clone();
+                                    self.copy_guarded("Signed Raw TX Hex", &val);
+                                }
+                            });
+
+                            if !self.hw_signer.signed_tx_hex.is_empty() {
+                                ui.add_space(6.0);
+                                ui.label(
+                                    RichText::new(format!("Finalized TXID: {}", self.hw_signer.signed_txid))
+                                        .monospace()
+                                        .size(11.5)
+                                        .color(p.ok),
+                                );
+                                let bcast_btn = egui::Button::new(if self.airgap_mode {
+                                    "Broadcast Blocked (Air-Gapped Mode Active)"
+                                } else {
+                                    "Broadcast Raw TX via Tor Electrum"
+                                });
+                                if ui.add(bcast_btn).clicked() {
+                                    match airgap::ensure_network_allowed(
+                                        self.airgap_mode,
+                                        "Broadcast Raw TX Over Tor Electrum",
+                                    ) {
+                                        Err(blocked) => {
+                                            self.hw_signer.broadcast_status = Some(blocked.clone());
+                                            self.message = Some(blocked);
+                                        }
+                                        Ok(()) => {
+                                            let host = if self.hw_signer.network == crate::btc_tx::BtcNetwork::Mainnet {
+                                                "electrum.blockstream.info"
+                                            } else {
+                                                "testnet.aranguren.org"
+                                            };
+                                            let port = if self.hw_signer.network == crate::btc_tx::BtcNetwork::Mainnet {
+                                                50002
+                                            } else {
+                                                51002
+                                            };
+                                            match crate::chain_rpc::broadcast_raw_tx_over_tor(
+                                                &self.tor_port_input,
+                                                host,
+                                                port,
+                                                &self.hw_signer.signed_tx_hex,
+                                            ) {
+                                                Ok(txid) => {
+                                                    self.hw_signer.broadcast_status = Some(format!(
+                                                        "Broadcast succeeded via Tor Electrum! TXID: {txid}"
+                                                    ));
+                                                }
+                                                Err(e) => {
+                                                    self.hw_signer.broadcast_status =
+                                                        Some(format!("Broadcast error: {e}"));
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            if let Some(st) = &self.airgap_ui.status_msg {
+                                ui.add_space(4.0);
+                                ui.label(RichText::new(st).size(12.0).color(p.accent_glow));
+                            }
+                            if let Some(bstatus) = &self.hw_signer.broadcast_status {
+                                ui.label(RichText::new(bstatus).size(12.0).color(p.accent_glow));
+                            }
+                        });
+                    });
+                });
+
+            ui.add_space(10.0);
+
+            // Card 3: Step 3 — Air-Gapped Importer (QR Frames / QR PNG / microSD .psbt) & Offline .vault Signer
+            egui::Frame::NONE
+                .fill(p.surface_bg)
+                .stroke(Stroke::new(1.0_f32, p.border_strong))
+                .corner_radius(CornerRadius::same(10))
+                .inner_margin(egui::Margin::same(14))
+                .show(ui, |ui| {
+                    ui.set_min_width(ui.available_width());
+                    ui.label(
+                        RichText::new("3. Air-Gapped Importer (QR Frames / QR PNG / microSD .psbt) & Offline .vault Signer")
+                            .strong()
+                            .color(p.accent_glow),
+                    );
+                    ui.add_space(6.0);
+
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label("Import microSD .psbt:");
+                        ui.add(
+                            egui::TextEdit::singleline(&mut self.airgap_ui.psbt_import_file_path)
+                                .desired_width(220.0),
+                        );
+                        if ui.button("Load .psbt File").clicked() {
+                            let path = PathBuf::from(self.airgap_ui.psbt_import_file_path.trim());
+                            match airgap::import_psbt_file(&path) {
+                                Ok(b64) => {
+                                    self.airgap_ui.inspected_psbt_b64 = b64.clone();
+                                    self.hw_signer.imported_signed_b64 = b64.clone();
+                                    match crate::btc_tx::inspect_bip174_psbt(&b64, self.hw_signer.network) {
+                                        Ok(sum) => {
+                                            self.airgap_ui.inspected_summary = Some(sum);
+                                            self.hw_signer.verify_result = Some(format!(
+                                                "Imported and verified BIP-174 PSBT from {}",
+                                                path.display()
+                                            ));
+                                        }
+                                        Err(e) => {
+                                            self.airgap_ui.inspected_summary = None;
+                                            self.hw_signer.verify_result = hw_signer::validate_psbt_b64(&b64)
+                                                .or(Err(e))
+                                                .ok();
+                                        }
+                                    }
+                                }
+                                Err(e) => self.hw_signer.verify_result = Some(e),
+                            }
+                        }
+
+                        ui.separator();
+
+                        ui.label("Decode QR PNG:");
+                        ui.add(
+                            egui::TextEdit::singleline(&mut self.airgap_ui.qr_import_png_path)
+                                .desired_width(210.0),
+                        );
+                        if ui.button("Decode QR PNG").clicked() {
+                            let path = PathBuf::from(self.airgap_ui.qr_import_png_path.trim());
+                            match airgap::decode_qr_from_png(&path) {
+                                Ok(decoded_frames) => {
+                                    let batch = decoded_frames.join("\n");
+                                    match self.airgap_ui.reassembler.push_batch(&batch) {
+                                        Ok(ReassemblyStatus::Complete(payload)) => {
+                                            self.airgap_ui.inspected_psbt_b64 = payload.clone();
+                                            self.hw_signer.imported_signed_b64 = payload.clone();
+                                            match crate::btc_tx::inspect_bip174_psbt(&payload, self.hw_signer.network) {
+                                                Ok(sum) => {
+                                                    self.airgap_ui.inspected_summary = Some(sum);
+                                                    self.hw_signer.verify_result = Some(
+                                                        "QR PNG decoded and SHA-256 verified! Review transaction details below before signing offline.".into(),
+                                                    );
+                                                }
+                                                Err(_) => {
+                                                    self.airgap_ui.inspected_summary = None;
+                                                    self.hw_signer.verify_result = Some(
+                                                        hw_signer::validate_psbt_b64(&payload)
+                                                            .unwrap_or_else(|_| format!("Decoded QR payload ({} chars).", payload.len())),
+                                                    );
+                                                }
+                                            }
+                                        }
+                                        Ok(ReassemblyStatus::InProgress { received, total }) => {
+                                            self.hw_signer.verify_result = Some(format!(
+                                                "QR PNG decoded: collected {received} of {total} frames. Load the next QR PNG or paste remaining frames."
+                                            ));
+                                        }
+                                        Err(e) => self.hw_signer.verify_result = Some(e),
+                                    }
+                                }
+                                Err(e) => self.hw_signer.verify_result = Some(e),
+                            }
+                        }
+                    });
+
+                    ui.add_space(8.0);
+                    ui.label("Paste Scanned ARCGAP1 QR Frames (any order, one per line) or Raw Base64 BIP-174 PSBT:");
+                    ui.add(
+                        egui::TextEdit::multiline(&mut self.airgap_ui.qr_import_paste)
+                            .desired_rows(3)
+                            .desired_width(f32::INFINITY)
+                            .hint_text("ARCGAP1/1/2/a1b2c3d4/...  or  cHNidP8..."),
+                    );
+
+                    ui.horizontal_wrapped(|ui| {
+                        if ui.button("Ingest QR Frames & Inspect PSBT").clicked() {
+                            let input = self.airgap_ui.qr_import_paste.clone();
+                            match self.airgap_ui.reassembler.push_batch(&input) {
+                                Ok(ReassemblyStatus::Complete(payload)) => {
+                                    self.airgap_ui.inspected_psbt_b64 = payload.clone();
+                                    self.hw_signer.imported_signed_b64 = payload.clone();
+                                    match crate::btc_tx::inspect_bip174_psbt(&payload, self.hw_signer.network) {
+                                        Ok(sum) => {
+                                            self.airgap_ui.inspected_summary = Some(sum);
+                                            self.hw_signer.verify_result = Some(
+                                                "VERIFIED BIP-174 PSBT (SHA-256 QR integrity passed). Verify destination & fee below before signing.".into(),
+                                            );
+                                        }
+                                        Err(_) => {
+                                            self.airgap_ui.inspected_summary = None;
+                                            match hw_signer::validate_psbt_b64(&payload) {
+                                                Ok(s) => self.hw_signer.verify_result = Some(s),
+                                                Err(e) => self.hw_signer.verify_result = Some(e),
+                                            }
+                                        }
+                                    }
+                                }
+                                Ok(ReassemblyStatus::InProgress { received, total }) => {
+                                    self.hw_signer.verify_result = Some(format!(
+                                        "Collected {received} of {total} QR frames. Scan or paste the remaining frame(s)."
+                                    ));
+                                }
+                                Err(e) => self.hw_signer.verify_result = Some(e),
+                            }
+                        }
+                        if ui.small_button("Reset Reassembler").clicked() {
+                            self.airgap_ui.reassembler.reset();
+                            self.airgap_ui.qr_import_paste.clear();
+                            self.airgap_ui.inspected_psbt_b64.clear();
+                            self.airgap_ui.inspected_summary = None;
+                            self.hw_signer.verify_result = Some("QR reassembler cleared.".into());
+                        }
+                        let (got, tot) = self.airgap_ui.reassembler.progress();
+                        if tot > 0 {
+                            ui.label(
+                                RichText::new(format!("Reassembly progress: {got} / {tot} frames"))
+                                    .color(p.warn),
+                            );
+                        }
+                    });
+
+                    if let Some(res) = &self.hw_signer.verify_result {
+                        ui.add_space(4.0);
+                        ui.label(RichText::new(res).color(p.accent_glow));
+                    }
+
+                    // Human-Readable PSBT Review & Offline Sign Action
+                    if let Some(summary) = self.airgap_ui.inspected_summary.clone() {
+                        ui.add_space(8.0);
+                        egui::Frame::NONE
+                            .fill(p.elevated_bg)
+                            .stroke(Stroke::new(1.0_f32, p.accent_primary))
+                            .corner_radius(CornerRadius::same(8))
+                            .inner_margin(egui::Margin::same(12))
+                            .show(ui, |ui| {
+                                ui.label(
+                                    RichText::new("HUMAN-READABLE TRANSACTION REVIEW (VERIFY BEFORE SIGNING)")
+                                        .strong()
+                                        .color(p.accent_glow),
+                                );
+                                ui.label(format!(
+                                    "Inputs: {}  |  Total In: {}  |  Total Out: {} sats  |  Miner Fee: {}  |  RBF: {}",
+                                    summary.inputs_count,
+                                    summary
+                                        .total_input_sats
+                                        .map(|s| format!("{s} sats"))
+                                        .unwrap_or_else(|| "Unknown".into()),
+                                    summary.total_output_sats,
+                                    summary
+                                        .fee_sats
+                                        .map(|s| format!("{s} sats"))
+                                        .unwrap_or_else(|| "Unknown".into()),
+                                    if summary.rbf_enabled { "Enabled" } else { "No" }
+                                ));
+                                ui.label(format!(
+                                    "Signatures present: {}/{} inputs signed ({} finalized)",
+                                    summary.signed_inputs, summary.inputs_count, summary.finalized_inputs
+                                ));
+                                for (i, out) in summary.outputs.iter().enumerate() {
+                                    ui.label(
+                                        RichText::new(format!(
+                                            "Output #{}: {}  ->  {} sats",
+                                            i + 1,
+                                            out.address,
+                                            out.value_sats
+                                        ))
+                                        .monospace()
+                                        .size(11.5),
+                                    );
+                                }
+                                ui.add_space(6.0);
+                                let sign_btn = egui::Button::new(
+                                    RichText::new("Sign Imported PSBT Offline Inside .vault -> Export Signed QR")
+                                        .strong()
+                                        .color(Color32::WHITE),
+                                )
+                                .fill(p.accent_primary);
+                                if ui.add(sign_btn).clicked() {
+                                    let mnemonic_opt: Option<String> = self
+                                        .vault_entries
+                                        .iter()
+                                        .find_map(|v| v.unlocked.as_ref())
+                                        .map(|pl| pl.recovery_phrase.clone());
+                                    if let Some(mnemonic) = mnemonic_opt {
+                                        match crate::btc_tx::sign_imported_bip174_psbt(
+                                            &self.airgap_ui.inspected_psbt_b64,
+                                            &mnemonic,
+                                            self.hw_signer.network,
+                                        ) {
+                                            Ok(pkg) => {
+                                                self.hw_signer.exported_psbt_b64 = pkg.psbt_base64.clone();
+                                                self.hw_signer.signed_tx_hex = pkg.raw_tx_hex.clone();
+                                                self.hw_signer.signed_txid = pkg.txid.clone();
+                                                self.airgap_ui.inspected_summary =
+                                                    crate::btc_tx::inspect_bip174_psbt(
+                                                        &pkg.psbt_base64,
+                                                        self.hw_signer.network,
+                                                    )
+                                                    .ok();
+                                                let _ = self.airgap_ui.load_export_payload(
+                                                    "Signed BIP-174 PSBT (Ready to Scan)",
+                                                    &pkg.psbt_base64,
+                                                );
+                                                self.message = Some(format!(
+                                                    "OFFLINE SIGN COMPLETE! TXID {} ({} vB, fee {} sats). Scan the QR code above or export binary .psbt to broadcast.",
+                                                    pkg.txid, pkg.vbytes, pkg.fee_sats
+                                                ));
+                                            }
+                                            Err(e) => self.message = Some(e),
+                                        }
+                                    } else {
+                                        self.message = Some(
+                                            "Unlock your .vault container first (in '.vault & BIP-39') to sign this PSBT offline.".into(),
+                                        );
+                                    }
+                                }
+                            });
                     }
                 });
-                if let Some(res) = &self.hw_signer.verify_result {
-                    ui.label(RichText::new(res).color(p.accent_glow));
-                }
-            });
+        });
     }
 
     fn draw_privacy_shields(&mut self, ui: &mut egui::Ui) {
@@ -2935,7 +3643,7 @@ impl eframe::App for DarkArts {
                 NavSection::VaultContainers => self.draw_vault_containers(ui),
                 NavSection::GpgKeyVault => self.draw_gpg_key_vault(ui),
                 NavSection::SwapDesk => self.draw_swap_desk(ui),
-                NavSection::HardwareSigner => self.draw_hardware_signer(ui),
+                NavSection::HardwareSigner => self.draw_hardware_signer(ctx, ui),
                 NavSection::PrivacyShields => self.draw_privacy_shields(ui),
                 NavSection::EncryptedDrive => self.draw_encrypted_drive(ui),
                 NavSection::IntegrityAudit => self.draw_integrity_audit(ui),
