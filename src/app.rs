@@ -596,7 +596,7 @@ impl DarkArts {
                 .show(ui, |ui| {
                     ui.horizontal(|ui| {
                         ui.label(
-                            RichText::new("AIR-GAPPED SIGNER ACTIVE · ALL NETWORKING DISABLED · QR & MICROSD .PSBT ONLY")
+                            RichText::new("MYTHRIL WALLET · AIR-GAPPED SIGNER ACTIVE · ALL NETWORKING DISABLED · QR & MICROSD .PSBT ONLY")
                                 .strong()
                                 .size(11.5)
                                 .color(p.accent_glow),
@@ -767,16 +767,16 @@ impl DarkArts {
         self.nav_button(ui, NavSection::PrivacyShields, "Personas, Quarantine & Anti-Cap");
 
         ui.add_space(8.0);
-        ui.label(RichText::new("VAULT, GPG & CRYPTO").size(11.0).color(p.text_muted));
+        ui.label(RichText::new("MYTHRIL WALLET & CRYPTO").size(11.0).color(p.text_muted));
         self.nav_button(
             ui,
             NavSection::VaultContainers,
-            &format!(".vault & BIP-39 ({})", self.vault_entries.len()),
+            &format!("Mythril Wallet .vault ({})", self.vault_entries.len()),
         );
         self.nav_button(ui, NavSection::GpgKeyVault, "GPG Key Vault & PGP");
         self.nav_button(ui, NavSection::EncryptedMessenger, "Zero-Server P2P Messenger");
         self.nav_button(ui, NavSection::SwapDesk, "Non-Custodial Swap");
-        self.nav_button(ui, NavSection::HardwareSigner, "Air-Gapped QR & PSBT");
+        self.nav_button(ui, NavSection::HardwareSigner, "Mythril Air-Gapped QR");
         self.nav_button(ui, NavSection::EncryptedDrive, "Encrypted Drive Setup");
 
         ui.add_space(8.0);
@@ -1349,7 +1349,7 @@ impl DarkArts {
         let p = theme::palette(self.theme_mode);
 
         ui.horizontal(|ui| {
-            ui.heading(".vault Containers · Live BIP-39 HD Wallet & Plausible Deniability");
+            ui.heading("Mythril Wallet · Dual-Slot .vault Containers & BIP-39 HD Keys");
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui.button("Seal All & Wipe RAM").clicked() {
                     for v in &mut self.vault_entries {
@@ -1969,7 +1969,7 @@ impl DarkArts {
         let p = theme::palette(self.theme_mode);
         self.airgap_ui.tick_animation(ctx);
 
-        ui.heading("Air-Gapped Cold Signer & Animated QR BIP-174 PSBT Engine");
+        ui.heading("Mythril Wallet · Air-Gapped Cold Signer & Animated QR BIP-174 PSBT Engine");
         ui.label(
             RichText::new("Zero-network offline signing workflow. Build unsigned BIP-174 PSBTs on an online watch-only device, transfer via animated ARCGAP1 QR codes or binary microSD .psbt files, verify every destination and fee offline, sign inside an unlocked .vault in Zeroizing RAM, and return the signed TX via QR or microSD to broadcast strictly over Tor Electrum.")
                 .color(p.text_secondary),

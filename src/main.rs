@@ -93,9 +93,9 @@ fn main() -> eframe::Result<()> {
     let height = sheet.number("rebuild", "window height", 880.0) as f32;
 
     let window_title = if airgapped {
-        "VeilGate [AIR-GAPPED SIGNER] — The Dark Arts"
+        "Mythril Wallet [AIR-GAPPED SIGNER] — The Dark Arts"
     } else {
-        "VeilGate — The Dark Arts"
+        "VeilGate & Mythril Wallet — The Dark Arts"
     };
 
     let mut viewport = egui::ViewportBuilder::default()
