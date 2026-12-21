@@ -1,0 +1,8 @@
+# Reviewed 2026-12-21 by Arcane Security Swarm.
+# Both are 'unmaintained' informational notices (not vulnerabilities), pulled in transitively by egui/eframe 0.31
+# with no patched upstream release. Re-review when egui is upgraded.
+[advisories]
+ignore = [
+  "RUSTSEC-2024-0436", # paste: unmaintained (transitive via egui stack)
+  "RUSTSEC-2026-0192", # ttf-parser: unmaintained (transitive via egui -> ab_glyph)
+]
