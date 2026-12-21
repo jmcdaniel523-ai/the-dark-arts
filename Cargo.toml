@@ -27,7 +27,7 @@ rustls = { version = "0.23", default-features = false, features = ["ring", "std"
 webpki-roots = "0.26"
 bitcoin = { version = "0.32", features = ["secp-recovery", "rand-std", "base64"] }
 qrcode = { version = "0.14", default-features = false }
-rqrr = "0.9"
+rqrr = "0.11"
 
 [profile.release]
 opt-level = 2
