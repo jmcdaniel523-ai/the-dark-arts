@@ -1,0 +1,104 @@
+name: Build Mythril Wallet Mobile (iOS & Android v1.0.0)
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+    paths:
+      - "mythril-mobile/**"
+      - ".github/workflows/build-mythril-mobile.yml"
+
+jobs:
+  build-mythril-android:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.10.2"
+      - name: Sync finalized Mythril offline bundle into Android assets
+        run: |
+          rm -rf mythril-mobile/android/src/main/assets/www
+          mkdir -p mythril-mobile/android/src/main/assets/www/assets
+          cp mythril-mobile/www/index.html mythril-mobile/www/app.js mythril-mobile/www/manifest.webmanifest mythril-mobile/www/sw.js mythril-mobile/android/src/main/assets/www/
+          cp mythril-mobile/www/assets/cavern-doors-sealed.webp mythril-mobile/www/assets/mythril-bronze-logo.webp mythril-mobile/www/assets/header-mockup-runic.webp mythril-mobile/www/assets/left-rail-mockup.webp mythril-mobile/www/assets/icon-192.png mythril-mobile/www/assets/icon-512.png mythril-mobile/android/src/main/assets/www/assets/
+      - name: Build Mythril Android APK & Google Play AAB
+        working-directory: mythril-mobile/android
+        run: gradle assembleDebug assembleRelease bundleRelease
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mythril-wallet-android
+          path: |
+            mythril-mobile/android/build/outputs/apk/debug/*.apk
+            mythril-mobile/android/build/outputs/apk/release/*.apk
+            mythril-mobile/android/build/outputs/bundle/release/*.aab
+
+  build-mythril-ios:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Show Xcode & Swift versions
+        run: |
+          xcodebuild -version
+          swift --version
+      - name: Sync finalized Mythril offline bundle into iOS Resources
+        run: |
+          rm -rf mythril-mobile/ios/Sources/Resources/www
+          mkdir -p mythril-mobile/ios/Sources/Resources/www/assets
+          cp mythril-mobile/www/index.html mythril-mobile/www/app.js mythril-mobile/www/manifest.webmanifest mythril-mobile/www/sw.js mythril-mobile/ios/Sources/Resources/www/
+          cp mythril-mobile/www/assets/cavern-doors-sealed.webp mythril-mobile/www/assets/mythril-bronze-logo.webp mythril-mobile/www/assets/header-mockup-runic.webp mythril-mobile/www/assets/left-rail-mockup.webp mythril-mobile/www/assets/icon-192.png mythril-mobile/www/assets/icon-512.png mythril-mobile/ios/Sources/Resources/www/assets/
+      - name: Prepare Tor.framework SPM compatibility for runner Xcode version
+        working-directory: mythril-mobile/ios
+        run: |
+          git clone --depth 1 --branch 409.18.1 https://github.com/iCepa/Tor.framework.git vendor/Tor.framework
+          python3 -c '
+          import re
+          from pathlib import Path
+          pkg = Path("vendor/Tor.framework/Package.swift")
+          t = pkg.read_text(encoding="utf-8")
+          t = re.sub(r"swift-tools-version:\s*6\.\d+", "swift-tools-version: 5.9", t)
+          t = re.sub(r",\s*swiftLanguageModes:\s*\[[^\]]*\]", "", t)
+          pkg.write_text(t, encoding="utf-8")
+
+          p = Path("project.yml")
+          txt = p.read_text(encoding="utf-8")
+          old = "  TorFramework:\n    url: https://github.com/iCepa/Tor.framework.git\n    from: \"409.18.1\""
+          new = "  TorFramework:\n    path: vendor/Tor.framework"
+          assert old in txt, "TorFramework block not found"
+          p.write_text(txt.replace(old, new), encoding="utf-8")
+          '
+      - name: Install XcodeGen and generate MythrilWallet.xcodeproj
+        working-directory: mythril-mobile/ios
+        run: |
+          brew install xcodegen
+          xcodegen generate
+      - name: Build native iOS Release archive and IPA (arm64 iphoneos)
+        working-directory: mythril-mobile/ios
+        run: |
+          xcodebuild -project MythrilWallet.xcodeproj \
+            -scheme MythrilWallet \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            -skipPackagePluginValidation \
+            -skipMacroValidation \
+            -archivePath build/MythrilWallet.xcarchive \
+            archive
+          mkdir -p build/Payload
+          cp -R build/MythrilWallet.xcarchive/Products/Applications/MythrilWallet.app build/Payload/
+          (cd build && zip -r Mythril-Wallet-And-Exchange-1.0.0-ios-unsigned.ipa Payload)
+          (cd build && zip -r Mythril-Wallet-And-Exchange-1.0.0-ios-xcarchive.zip MythrilWallet.xcarchive)
+          ls -lh build/Mythril-Wallet-And-Exchange-1.0.0-ios-unsigned.ipa build/Mythril-Wallet-And-Exchange-1.0.0-ios-xcarchive.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mythril-wallet-ios
+          path: |
+            mythril-mobile/ios/build/Mythril-Wallet-And-Exchange-1.0.0-ios-unsigned.ipa
+            mythril-mobile/ios/build/Mythril-Wallet-And-Exchange-1.0.0-ios-xcarchive.zip

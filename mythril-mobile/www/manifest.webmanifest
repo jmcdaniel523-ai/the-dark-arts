@@ -1,0 +1,21 @@
+{
+  "name": "Mythril Wallet & Dark Arts Exchange",
+  "short_name": "Mythril Wallet",
+  "description": "Encrypted non-custodial BTC/XMR wallet, UTXO coin control, Dark Arts Atomic Swap Exchange over Tor, and AES-256-GCM Order Vault.",
+  "start_url": "./index.html",
+  "display": "standalone",
+  "background_color": "#080606",
+  "theme_color": "#080606",
+  "icons": [
+    {
+      "src": "./assets/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png"
+    },
+    {
+      "src": "./assets/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png"
+    }
+  ]
+}

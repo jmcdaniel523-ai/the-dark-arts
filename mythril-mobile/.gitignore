@@ -1,0 +1,12 @@
+android/.gradle/
+android/.kotlin/
+android/build/
+dist-release/
+ios/.build/
+ios/build/
+ios/*.xcodeproj/
+!www/assets/icon-*.png
+!android/src/main/res/**/*.png
+!android/src/main/assets/www/assets/icon-*.png
+!ios/Assets.xcassets/**/*.png
+!ios/Sources/Resources/www/assets/icon-*.png

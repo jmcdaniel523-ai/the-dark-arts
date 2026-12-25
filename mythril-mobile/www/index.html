@@ -1,0 +1,1293 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'none'; img-src 'self' data:; form-action 'none'; base-uri 'self'">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#07080a">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <link rel="icon" href="data:,">
+  <link rel="manifest" href="./manifest.webmanifest">
+  <title>Mythril Wallet — Thrain Ironbeard's Mountain Vault</title>
+  <style>
+    :root {
+      --bg:#060709;
+      --granite:#14171d;
+      --granite-hi:#1f242e;
+      --silver:#d3dde8;
+      --silver-mid:#8f9cad;
+      --gold:#d9b46e;
+      --gold-hi:#f7e0b0;
+      --ruby:#b5122b;
+      --ruby-hi:#e82745;
+      --emerald:#16c48e;
+      --bone:#f2ece0;
+      --muted:#a6b0bf;
+    }
+    * { box-sizing:border-box; margin:0; padding:0; -webkit-tap-highlight-color:transparent; }
+    html, body {
+      min-height:100%; background:#080606; color:var(--bone);
+      scrollbar-width:thin;
+      scrollbar-color:#c91e30 #120c0b;
+    }
+    html::-webkit-scrollbar, body::-webkit-scrollbar, *::-webkit-scrollbar {
+      width:5px; height:5px;
+    }
+    html::-webkit-scrollbar-track, body::-webkit-scrollbar-track, *::-webkit-scrollbar-track {
+      background:#100a09;
+    }
+    html::-webkit-scrollbar-thumb, body::-webkit-scrollbar-thumb, *::-webkit-scrollbar-thumb {
+      background:linear-gradient(180deg, #ef3b4e 0%, #b5122b 100%);
+      border-radius:999px;
+      box-shadow:0 0 8px rgba(201,30,48,0.65);
+    }
+    /* Show custom crimson scroll thumb ONLY on touch devices (iOS Safari hides native CSS scrollbars); desktop uses single native red scrollbar! */
+    .red-scroll-rail {
+      display:none;
+      position:fixed; top:96px; right:2px; bottom:10px; width:3px; z-index:48;
+      border-radius:999px; background:rgba(201,30,48,0.16); pointer-events:none;
+    }
+    @media (hover: none) and (pointer: coarse) {
+      .red-scroll-rail { display:block; }
+    }
+    .red-scroll-thumb {
+      width:100%; height:28%; border-radius:999px;
+      background:linear-gradient(180deg, #ff3b53 0%, #c91e30 100%);
+      box-shadow:0 0 8px rgba(239,59,78,0.75);
+      transform:translateY(0); will-change:transform;
+    }
+    body {
+      position:relative;
+      min-height:100lvh;
+      font-family:Georgia,"Times New Roman",serif;
+      background-color:#080606;
+      background-image:
+        radial-gradient(ellipse 95% 50% at 50% 0%, rgba(176,26,40,0.14), transparent 62%),
+        radial-gradient(ellipse 85% 48% at 88% 92%, rgba(168,128,84,0.10), transparent 60%);
+      padding-top:clamp(128px, 32vw, 156px);
+      padding-bottom:max(24px, env(safe-area-inset-bottom));
+      overflow-x:hidden;
+    }
+
+    /* UNIFIED SMOOTH ROUNDED CORNERS ACROSS ALL TABS (ZERO DIAGONAL CUT CORNERS) */
+    .chamfer-lg { border-radius:10px; }
+    .chamfer-md { border-radius:10px; }
+    .chamfer-sm { border-radius:7px; }
+    .octa-cut { border-radius:50%; }
+
+    /* =====================================================================
+       2-BEAT CINEMA SPLASH: VAULT DOORS OPEN STRAIGHT INTO MYTHRIL WALLET
+       LOGO ON CRIMSON-TINTED BACKDROP -> SMOOTH CURTAIN LIFT INTO LIVE APP
+       ===================================================================== */
+    .cavern-intro {
+      position:fixed; inset:0; z-index:999; background:#050203;
+      overflow:hidden; display:flex; align-items:center; justify-content:center;
+      transition:opacity 0.65s cubic-bezier(0.22, 1, 0.36, 1);
+      cursor:pointer;
+    }
+    .cavern-intro.phase-exit { opacity:0; pointer-events:none; }
+    .cavern-intro.hidden { opacity:0; pointer-events:none; visibility:hidden; }
+
+    /* Beat 2 directly behind parting doors: Mythril Seal on rich crimson-tinted backdrop */
+    .splash-mythril-chamber {
+      position:absolute; inset:0; z-index:3;
+      display:flex; flex-direction:column; align-items:center; justify-content:center;
+      padding:24px 20px;
+      background:
+        radial-gradient(ellipse 88% 64% at 50% 46%, rgba(185,22,40,0.44) 0%, rgba(104,11,22,0.32) 38%, rgba(18,4,6,0.94) 76%, #050203 100%);
+      opacity:0;
+      transform:scale(0.86);
+      transition:opacity 0.9s cubic-bezier(0.22, 1, 0.36, 1) 0.15s, transform 1.55s cubic-bezier(0.22, 1, 0.36, 1) 0.1s;
+      will-change:opacity, transform;
+      pointer-events:none;
+    }
+    .cavern-intro.phase-open .splash-mythril-chamber,
+    .cavern-intro.phase-mythril .splash-mythril-chamber {
+      opacity:1;
+      transform:scale(1.0);
+    }
+    .cavern-intro.phase-mythril-out .splash-mythril-chamber {
+      opacity:0;
+      transform:scale(1.07);
+      transition:opacity 0.50s ease, transform 0.55s ease;
+    }
+    .splash-mythril-seal {
+      width:196px; height:auto; display:block;
+      filter:drop-shadow(0 18px 38px rgba(0,0,0,0.96)) drop-shadow(0 0 34px rgba(220,30,48,0.48));
+    }
+    .splash-mythril-title {
+      margin-top:18px;
+      font-family:Georgia,"Times New Roman",serif;
+      font-size:22px; font-weight:700; letter-spacing:0.24em; text-transform:uppercase;
+      color:#f0dec0;
+      text-shadow:0 2px 14px rgba(0,0,0,0.98), 0 0 18px rgba(201,30,48,0.35);
+    }
+    .splash-mythril-sub {
+      margin-top:6px;
+      font-family:ui-monospace,Consolas,monospace;
+      font-size:10px; font-weight:700; letter-spacing:0.18em; text-transform:uppercase;
+      color:#cfa99a;
+    }
+
+    /* Beat 1 foreground: Giant Mythril Vault Doors pushing open */
+    .door-stage {
+      position:absolute; inset:0; z-index:4;
+      transition:transform 1.45s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.55s ease;
+      will-change:transform, opacity;
+    }
+    .cavern-intro.phase-open .door-stage { transform:scale(1.24); }
+    .cavern-intro.phase-mythril .door-stage,
+    .cavern-intro.phase-mythril-out .door-stage { transform:scale(1.28); opacity:0; pointer-events:none; }
+    .door-half {
+      position:absolute; top:0; bottom:0; width:50.3%;
+      background-image:url('./assets/cavern-doors-sealed.webp');
+      background-size:200% 100%;
+      transition:transform 1.35s cubic-bezier(0.22, 1, 0.36, 1), filter 0.65s ease;
+      will-change:transform;
+    }
+    .door-half.left { left:0; background-position:left center; }
+    .door-half.right { right:0; background-position:right center; }
+    .cavern-intro.phase-glow .door-half { filter:brightness(1.18) contrast(1.06); }
+    .cavern-intro.phase-open .door-half.left,
+    .cavern-intro.phase-mythril .door-half.left,
+    .cavern-intro.phase-mythril-out .door-half.left { transform:translateX(-104%); }
+    .cavern-intro.phase-open .door-half.right,
+    .cavern-intro.phase-mythril .door-half.right,
+    .cavern-intro.phase-mythril-out .door-half.right { transform:translateX(104%); }
+
+    /* Smooth app entrance once splash curtain lifts */
+    .shell { transition:opacity 0.55s ease, transform 0.55s cubic-bezier(0.22, 1, 0.36, 1); }
+    body.splash-active .shell { opacity:0; transform:translateY(10px); }
+
+    /* FOREGROUND POLISHED BLACK OBSIDIAN PILL BUTTON (closer to viewer, crimson logo-line border) */
+    .obsidian-cta-stage {
+      position:absolute; left:0; right:0; bottom:18%; z-index:7;
+      display:flex; flex-direction:column; align-items:center; gap:12px;
+      padding:0 24px;
+      transition:opacity 0.45s ease, transform 0.45s ease;
+    }
+    .cavern-intro.phase-open .obsidian-cta-stage { opacity:0; transform:translateY(16px); pointer-events:none; }
+    .obsidian-create-pill {
+      position:relative; min-width:254px; min-height:58px; padding:0 34px;
+      border-radius:999px; cursor:pointer;
+      background:
+        linear-gradient(180deg, rgba(64,69,78,0.46) 0%, rgba(22,24,29,0.92) 44%, rgba(7,8,10,0.98) 52%, rgba(28,31,37,0.94) 100%);
+      border:2px solid #ff3a3a;
+      box-shadow:
+        0 20px 42px rgba(0,0,0,0.95),
+        0 0 18px rgba(255,58,58,0.52),
+        inset 0 1px 1px rgba(255,255,255,0.28),
+        inset 0 -2px 6px rgba(0,0,0,0.95),
+        inset 0 0 12px rgba(255,58,58,0.22);
+      transition:transform 160ms ease, box-shadow 180ms ease;
+    }
+    .obsidian-create-pill:active { transform:scale(0.96); }
+    .obsidian-etched-text {
+      font-family:Georgia,"Times New Roman",serif;
+      font-size:17px; font-weight:800; letter-spacing:0.18em; text-transform:uppercase;
+      color:#14171c;
+      text-shadow:
+        0 1px 0 rgba(255,255,255,0.24),
+        0 -1px 1px rgba(0,0,0,0.98),
+        0 0 10px rgba(255,68,68,0.35);
+      -webkit-text-stroke:0.55px rgba(215,222,232,0.52);
+    }
+    .intro-skip-btn {
+      min-height:36px; padding:0 18px; cursor:pointer;
+      background:rgba(10,12,16,0.78); border:1px solid rgba(217,180,110,0.48);
+      color:var(--gold-hi); font-family:ui-monospace,Consolas,monospace;
+      font-size:10px; font-weight:700; letter-spacing:0.14em; text-transform:uppercase;
+    }
+
+    /* =====================================================================
+       EXACT MOCKUP TOP-LEFT RUNES & STONE L-FRAME (FULL PAGE + FULL VIEWPORT)
+       ===================================================================== */
+    .lframe-left-rail {
+      position:fixed; top:0; left:0; bottom:-240px; height:150lvh; width:26px; z-index:38; pointer-events:none;
+      background-image:url('./assets/left-rail-mockup.webp');
+      background-size:26px auto;
+      background-repeat:repeat-y;
+      background-position:left top;
+    }
+    .lframe-left-rail-doc {
+      position:absolute; top:0; left:0; bottom:0; width:26px; z-index:37; pointer-events:none;
+      background-image:url('./assets/left-rail-mockup.webp');
+      background-size:26px auto;
+      background-repeat:repeat-y;
+      background-position:left top;
+    }
+    .lframe-header {
+      position:fixed; top:0; left:0; right:0; z-index:55;
+      pointer-events:none;
+    }
+    .lframe-header-slab {
+      position:relative; width:100%; max-width:none; margin:0;
+      pointer-events:auto;
+    }
+    .lframe-header-img {
+      position:relative; z-index:4;
+      width:100%; height:clamp(84px, 22.4vw, 112px); object-fit:fill; display:block;
+      filter:drop-shadow(0 8px 16px rgba(0,0,0,0.92));
+    }
+    /* Full unclipped weathered-bronze wallet padlock seated strictly ON TOP of header & left rail */
+    .lframe-corner-logo {
+      position:fixed; top:2px; left:2px; z-index:65;
+      width:clamp(62px, 16.5vw, 76px); height:auto; display:block;
+      pointer-events:none;
+      filter:drop-shadow(0 6px 14px rgba(0,0,0,0.96)) drop-shadow(0 0 10px rgba(201,30,48,0.28));
+    }
+
+    /* MAIN SHELL INSIDE EXACT MOCKUP L-FRAME (FULL WIDTH, ZERO RIGHT GAP) */
+    .shell { width:100%; max-width:560px; margin:0 auto; padding:6px 14px 24px 36px; position:relative; z-index:2; }
+
+    /* ROW 1: COMPACT GREETING + TOR STATUS + MASK/LOCK (Matches Reference Top Row) */
+    .top-profile-row {
+      display:flex; align-items:center; justify-content:space-between; gap:8px;
+      margin:2px 0 11px;
+    }
+    .profile-left { display:flex; align-items:center; gap:9px; min-width:0; }
+    .profile-avatar {
+      width:38px; height:38px; border-radius:50%; object-fit:cover; object-position:center top;
+      border:1.5px solid rgba(217,180,110,0.58); background:#0a0c10; flex-shrink:0;
+      box-shadow:0 4px 12px rgba(0,0,0,0.85);
+    }
+    .profile-greet {
+      font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;
+      font-size:10.5px; color:#8b95a5; line-height:1.2;
+    }
+    .profile-name {
+      font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;
+      font-size:13.5px; font-weight:700; color:#f3f4f6; line-height:1.25;
+      display:flex; align-items:center; gap:6px;
+    }
+
+    /* ROW 2: HERO PORTFOLIO VALUE CARD — WARM SMOKED BRONZE-TAN & CRIMSON BLEND */
+    .portfolio-hero-card {
+      background:
+        linear-gradient(155deg, rgba(31,23,19,0.96) 0%, rgba(16,11,10,0.98) 100%);
+      border:1px solid rgba(198,164,122,0.22);
+      border-left:3px solid #c91e30;
+      border-radius:10px;
+      padding:14px 14px 13px;
+      margin-bottom:11px;
+      box-shadow:0 14px 28px rgba(0,0,0,0.84), inset 0 1px 0 rgba(226,196,154,0.12);
+    }
+    .portfolio-hero-top {
+      display:flex; align-items:flex-end; justify-content:space-between; gap:10px;
+      margin-bottom:13px;
+    }
+    .portfolio-label {
+      font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;
+      font-size:11px; font-weight:600; color:#bfa88c; letter-spacing:0.03em;
+    }
+    .portfolio-amount {
+      margin-top:3px;
+      font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;
+      font-size:29px; font-weight:800; color:#f7efe3; letter-spacing:-0.02em;
+      font-variant-numeric:tabular-nums; line-height:1.1;
+    }
+    .portfolio-delta-row {
+      margin-top:5px; display:flex; align-items:center; gap:6px;
+      font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;
+      font-size:11px; font-weight:600; color:#bfa88c;
+    }
+    .delta-pill {
+      display:inline-flex; align-items:center; gap:3px;
+      padding:2px 7px; border-radius:999px;
+      background:rgba(22,196,142,0.16); border:1px solid rgba(22,196,142,0.40);
+      color:#4ade80; font-size:10.5px; font-weight:700;
+    }
+    .hero-spark-svg { width:86px; height:44px; flex-shrink:0; display:block; }
+    .see-details-cta {
+      width:100%; min-height:38px; border:1px solid rgba(242,216,174,0.55); border-radius:999px; cursor:pointer;
+      background:linear-gradient(180deg, #e1cba6 0%, #b59163 100%);
+      color:#160e0b;
+      font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;
+      font-size:11.5px; font-weight:800; letter-spacing:0.10em; text-transform:uppercase;
+      box-shadow:0 6px 16px rgba(0,0,0,0.72), inset 0 1px 0 rgba(255,246,230,0.72);
+      transition:transform 130ms ease, filter 130ms ease;
+    }
+    .see-details-cta:active { transform:scale(0.98); filter:brightness(0.92); }
+
+    /* ROW 3: 4-ACTION SEGMENTED QUICK BAR (Warm Smoked-Tan & Crimson) */
+    .quick-four-bar {
+      display:grid; grid-template-columns:repeat(4,1fr);
+      background:linear-gradient(180deg, rgba(26,19,16,0.96), rgba(15,11,10,0.98));
+      border:1px solid rgba(198,164,122,0.20);
+      border-left:3px solid #c91e30;
+      border-radius:10px;
+      padding:10px 4px;
+      margin-bottom:13px;
+      box-shadow:0 10px 22px rgba(0,0,0,0.78);
+    }
+    .quick-four-btn {
+      background:transparent; border:none; cursor:pointer;
+      display:flex; flex-direction:column; align-items:center; justify-content:center; gap:5px;
+      color:#d5c0a4; padding:4px 2px; position:relative;
+      font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;
+      font-size:10.5px; font-weight:600;
+    }
+    .quick-four-btn + .quick-four-btn::before {
+      content:""; position:absolute; left:0; top:14%; bottom:14%;
+      border-left:1px dashed rgba(198,164,122,0.24);
+    }
+    .quick-four-btn svg { color:#e2cba8; width:17px; height:17px; }
+    .quick-four-btn:active { color:#ffffff; }
+    .quick-four-btn:active svg { color:#e82745; }
+
+    /* ROW 4: WATCHLIST / FAVORITE ASSETS WITH INLINE SPARKLINES */
+    .section-head-row {
+      display:flex; align-items:center; justify-content:space-between;
+      margin:2px 2px 8px;
+    }
+    .section-head-title {
+      font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;
+      font-size:13.5px; font-weight:700; color:#efe3d1; letter-spacing:0.01em;
+    }
+    .section-head-link {
+      background:transparent; border:none; cursor:pointer;
+      font-family:ui-monospace,Consolas,monospace; font-size:10px; font-weight:700;
+      color:#e63946; letter-spacing:0.06em; text-transform:uppercase;
+    }
+    .watchlist-stack { display:flex; flex-direction:column; gap:8px; margin-bottom:13px; }
+    .watch-asset-card {
+      width:100%; text-align:left; cursor:pointer;
+      display:grid; grid-template-columns:minmax(0,1.1fr) 64px minmax(0,1fr); align-items:center; gap:8px;
+      padding:11px 12px;
+      background:linear-gradient(155deg, rgba(26,19,16,0.95) 0%, rgba(14,10,9,0.98) 100%);
+      border:1px solid rgba(198,164,122,0.18);
+      border-left:3px solid #c91e30;
+      border-radius:9px;
+      box-shadow:0 8px 18px rgba(0,0,0,0.72);
+      transition:border-color 140ms ease, background 140ms ease;
+    }
+    .watch-asset-card:active { background:#231814; border-color:rgba(201,30,48,0.72); }
+    .watch-left { display:flex; align-items:center; gap:9px; min-width:0; }
+    .coin-disc {
+      width:34px; height:34px; border-radius:50%; flex-shrink:0;
+      display:flex; align-items:center; justify-content:center;
+      font-family:-apple-system,sans-serif; font-size:15px; font-weight:800; color:#fff;
+      box-shadow:inset 0 2px 5px rgba(255,255,255,0.28), 0 4px 10px rgba(0,0,0,0.65);
+    }
+    .coin-disc.btc { background:linear-gradient(145deg, #d99326, #8f520a); }
+    .coin-disc.xmr { background:linear-gradient(145deg, #c9461a, #7c1f08); }
+    .coin-disc.ltc { background:linear-gradient(145deg, #a67c52, #5c3f24); }
+    .coin-disc.eth { background:linear-gradient(145deg, #7c202a, #3d0d13); }
+    .watch-sym {
+      font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;
+      font-size:13px; font-weight:700; color:#f6ede0; line-height:1.2;
+    }
+    .watch-chg {
+      font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;
+      font-size:10.5px; font-weight:600; margin-top:2px;
+    }
+    .watch-chg.up { color:#4ade80; }
+    .watch-chg.dn { color:#f87171; }
+    .watch-spark { width:62px; height:26px; display:block; }
+    .watch-right { text-align:right; min-width:0; }
+    .watch-usd {
+      font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;
+      font-size:13px; font-weight:700; color:#f6ede0; font-variant-numeric:tabular-nums;
+    }
+    .watch-coin {
+      font-family:ui-monospace,Consolas,monospace;
+      font-size:10px; color:#b39b80; margin-top:2px;
+    }
+
+    /* ROW 5: TRANSACTIONS PANEL (Warm Tan & Crimson Obsidian) */
+    .tx-filter-row {
+      display:flex; gap:6px; margin-bottom:10px; overflow-x:auto; scrollbar-width:none;
+    }
+    .tx-filter-chip {
+      padding:5px 12px; border-radius:999px; border:1px solid rgba(198,164,122,0.22);
+      background:#15100e; color:#bfa88c; cursor:pointer; white-space:nowrap;
+      font-family:-apple-system,sans-serif; font-size:10.5px; font-weight:700;
+    }
+    .tx-filter-chip.active { background:#dec6a0; color:#160e0b; border-color:#dec6a0; }
+    .tx-row {
+      display:flex; align-items:center; justify-content:space-between; gap:10px;
+      padding:9px 0; border-bottom:1px solid rgba(198,164,122,0.10);
+    }
+    .tx-row:last-child { border-bottom:none; padding-bottom:0; }
+    .tx-title { font-family:-apple-system,sans-serif; font-size:12.5px; font-weight:700; color:#f6ede0; }
+    .tx-sub { font-family:-apple-system,sans-serif; font-size:10.5px; color:#ad967c; margin-top:1px; }
+    .tx-amt { font-family:ui-monospace,Consolas,monospace; font-size:12px; font-weight:700; }
+    .tx-amt.up { color:#4ade80; }
+    .tx-amt.dn { color:#f87171; }
+
+    /* BALANCE DETAILS CHART (Matches Left Reference Screen inside Vault Tab) */
+    .chart-tf-row {
+      display:grid; grid-template-columns:repeat(6,1fr); gap:4px; margin-top:8px;
+    }
+    .chart-tf-btn {
+      padding:5px 2px; border:none; border-radius:4px; background:transparent;
+      color:#8b95a5; cursor:pointer; font-family:ui-monospace,Consolas,monospace;
+      font-size:10px; font-weight:700;
+    }
+    .chart-tf-btn.active { background:rgba(217,38,38,0.22); color:#ffffff; border:1px solid rgba(217,38,38,0.65); }
+
+    .red-accent-panel {
+      background:linear-gradient(155deg, rgba(26,19,16,0.95) 0%, rgba(14,10,9,0.98) 100%);
+      border:1px solid rgba(198,164,122,0.18);
+      border-left:3px solid #c91e30;
+      border-radius:8px;
+      padding:12px 12px;
+      margin-bottom:11px;
+      box-shadow:0 12px 26px rgba(0,0,0,0.78);
+    }
+    .panel-kicker {
+      font-family:ui-monospace,Consolas,monospace; font-size:10px; font-weight:700;
+      letter-spacing:0.14em; color:#cbb699; text-transform:uppercase; margin-bottom:9px;
+    }
+
+    /* SEGMENTED MODE BAR (Image 1 style) */
+    .mode-seg-bar {
+      display:grid; grid-template-columns:repeat(3,1fr);
+      border:1px solid rgba(255,255,255,0.12); border-radius:4px; overflow:hidden;
+      background:#090b0e;
+    }
+    .mode-seg-btn {
+      min-height:36px; border:none; background:transparent; color:#94a3b8; cursor:pointer;
+      font-family:ui-monospace,Consolas,monospace; font-size:10px; font-weight:700; letter-spacing:0.08em;
+    }
+    .mode-seg-btn.active { background:#d92626; color:#fff; }
+    .mode-caption { font-family:-apple-system,sans-serif; font-size:11px; color:#8b95a5; margin-top:8px; }
+
+    /* SINGLE-COLUMN WALLET SELECTOR ROWS UNDER THRAIN (Image 2 style) */
+    .wallet-list-col { display:flex; flex-direction:column; gap:7px; }
+    .wallet-step-row {
+      width:100%; text-align:left; cursor:pointer; color:var(--bone);
+      display:flex; align-items:center; gap:10px; padding:10px 10px;
+      background:#0a0c10; border:1px solid rgba(255,255,255,0.09); border-radius:5px;
+      transition:border-color 140ms ease, background 140ms ease;
+    }
+    .wallet-step-row:hover, .wallet-step-row:active {
+      border-color:rgba(217,38,38,0.65); background:#12151c;
+    }
+    .roman-badge {
+      width:26px; height:26px; flex-shrink:0; border-radius:4px;
+      background:rgba(46,142,242,0.14); border:1px solid rgba(78,168,255,0.38);
+      color:#7bc2ff; font-family:Georgia,serif; font-size:11px; font-weight:700;
+      display:inline-flex; align-items:center; justify-content:center;
+    }
+    .wallet-row-title { font-family:-apple-system,sans-serif; font-size:12.5px; font-weight:700; color:#f3f4f6; }
+    .wallet-row-sub { font-family:-apple-system,sans-serif; font-size:10.5px; color:#8b95a5; margin-top:1px; }
+    .wallet-row-val { font-family:ui-monospace,Consolas,monospace; font-size:11px; font-weight:700; color:var(--gold-hi); margin-left:auto; text-align:right; }
+
+    /* QUICK ACTIONS RED-OUTLINE BARS (Image 1 style) */
+    .red-action-stack { display:flex; flex-direction:column; gap:7px; }
+    .red-outline-btn {
+      width:100%; min-height:40px; padding:0 12px; cursor:pointer;
+      display:flex; align-items:center; gap:10px; text-align:left;
+      background:#0b0d11; border:1px solid rgba(217,38,38,0.58); border-radius:4px;
+      color:#e2e8f0; font-family:ui-monospace,Consolas,monospace;
+      font-size:10.5px; font-weight:700; letter-spacing:0.1em; text-transform:uppercase;
+    }
+    .red-outline-btn svg { color:#e03131; flex-shrink:0; }
+    .red-outline-btn:active { background:rgba(217,38,38,0.18); }
+
+    /* TOGGLE SWITCHES (Image 1 style) */
+    .feat-toggle-row {
+      display:flex; align-items:center; justify-content:space-between; gap:10px;
+      padding:8px 0; border-bottom:1px solid rgba(255,255,255,0.05);
+    }
+    .feat-toggle-row:last-child { border-bottom:none; padding-bottom:0; }
+    .feat-name { font-family:ui-monospace,Consolas,monospace; font-size:11px; font-weight:700; color:#e5e7eb; letter-spacing:0.06em; }
+    .feat-desc { font-family:-apple-system,sans-serif; font-size:10.5px; color:#8b95a5; margin-top:2px; }
+    .red-switch {
+      width:44px; height:24px; border-radius:999px; border:none; cursor:pointer;
+      background:#2f3542; position:relative; flex-shrink:0; transition:background 180ms ease;
+    }
+    .red-switch::after {
+      content:""; position:absolute; top:3px; left:3px; width:18px; height:18px;
+      border-radius:50%; background:#f8fafc; transition:transform 180ms ease;
+    }
+    .red-switch.on { background:#d92626; }
+    .red-switch.on::after { transform:translateX(20px); }
+
+    /* =====================================================================
+       ACT 1: BORDERLESS FULL-BODY THRAIN ON LEFT POINTING TO RIGHT OPTIONS
+       ===================================================================== */
+    .welcome-split {
+      display:grid; grid-template-columns:152px 1fr; gap:6px; align-items:end;
+      margin-bottom:10px;
+    }
+    .thrain-left-col {
+      position:relative; display:flex; flex-direction:column; align-items:center;
+    }
+    .thrain-free-img {
+      width:176px; height:auto; margin-left:-14px; display:block;
+      filter:drop-shadow(0 12px 22px rgba(0,0,0,0.95));
+      pointer-events:none;
+    }
+    .thrain-speech {
+      margin-top:-12px; width:100%; padding:7px 8px; text-align:center;
+      background:rgba(9,11,15,0.86); border:1px solid rgba(217,180,110,0.45);
+    }
+    .mascot-name { font-size:11px; font-weight:700; letter-spacing:0.12em; color:var(--gold-hi); }
+    .mascot-invite { font-family:-apple-system,sans-serif; font-size:10px; color:var(--silver); margin-top:2px; line-height:1.3; }
+    .welcome-right-col { display:flex; flex-direction:column; gap:8px; }
+    .welcome-actions-grid { display:flex; flex-direction:column; gap:8px; }
+
+    /* CARVED MOUNTAIN BOULDER INTRO TABLET */
+    .boulder-tablet {
+      position:relative; width:100%;
+      background:
+        linear-gradient(180deg, rgba(10,12,15,0.44), rgba(10,12,15,0.68)),
+        url('./assets/cavern-boulder.webp') center/100% 100% no-repeat;
+      padding:38px 34px 32px;
+      margin-bottom:12px;
+      filter:drop-shadow(0 16px 30px rgba(0,0,0,0.9));
+    }
+    .boulder-copy-title {
+      font-size:12.5px; font-weight:700; letter-spacing:0.14em; color:var(--gold-hi);
+      text-align:center; text-transform:uppercase; margin-bottom:7px;
+      text-shadow:0 2px 8px rgba(0,0,0,0.95);
+    }
+    .boulder-copy-text {
+      font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;
+      font-size:12px; line-height:1.48; color:var(--bone); text-align:center;
+      text-shadow:0 1px 6px rgba(0,0,0,0.95);
+    }
+    .boulder-feature-strip {
+      margin-top:9px; display:flex; flex-wrap:wrap; justify-content:center; gap:6px;
+    }
+    .boulder-tag {
+      padding:2px 8px; background:rgba(8,10,14,0.82);
+      border:1px solid rgba(211,221,232,0.35);
+      font-family:ui-monospace,Consolas,monospace; font-size:9.5px; font-weight:700; color:var(--silver);
+    }
+
+    /* 4 PRIMARY WELCOME ACTION BUTTONS (stacked cleanly beside Thrain Ironbeard) */
+    .welcome-actions-grid {
+      display:flex; flex-direction:column; gap:7px; margin-bottom:0;
+    }
+    .cavern-action-btn {
+      min-height:54px; padding:10px 10px; cursor:pointer; text-align:left;
+      display:flex; align-items:center; gap:9px;
+      background:linear-gradient(180deg, #272d38 0%, #11141a 100%);
+      border:1.5px solid rgba(211,221,232,0.45);
+      color:var(--bone);
+      box-shadow:inset 0 1px 0 rgba(255,255,255,0.22), 0 10px 22px rgba(0,0,0,0.82);
+      transition:transform 140ms ease, border-color 140ms ease;
+    }
+    .cavern-action-btn:active { transform:scale(0.97); }
+    .cavern-action-btn.primary-gold {
+      background:linear-gradient(180deg, #8e6c34 0%, #443112 100%);
+      border-color:var(--gold-hi);
+    }
+    .cavern-action-btn.forge-ruby {
+      background:linear-gradient(180deg, #9c1127 0%, #4d0611 100%);
+      border-color:var(--gold);
+    }
+    .cavern-action-btn.danger-stone {
+      background:linear-gradient(180deg, #32161b 0%, #160a0d 100%);
+      border-color:rgba(232,39,69,0.55);
+    }
+    .cavern-btn-icon {
+      width:30px; height:30px; flex-shrink:0;
+      display:inline-flex; align-items:center; justify-content:center;
+      background:rgba(6,7,10,0.6); border:1px solid rgba(217,180,110,0.45); color:var(--gold-hi);
+    }
+    .cavern-btn-title { font-size:12px; font-weight:700; letter-spacing:0.06em; color:var(--gold-hi); display:block; }
+    .cavern-btn-sub { font-family:-apple-system,sans-serif; font-size:10px; color:var(--silver); display:block; margin-top:1px; }
+
+    /* =====================================================================
+       ACT 2: INSIDE MYTHRIL WALLET — SLICK SILVER, GOLD & CARVED GRANITE
+       ===================================================================== */
+    .silver-granite-plate {
+      position:relative; width:100%;
+      background:
+        linear-gradient(180deg, rgba(10,12,16,0.34), rgba(10,12,16,0.58)),
+        url('./assets/mythril-silver-granite.webp') center/100% 100% no-repeat;
+      padding:30px 28px 26px; margin-bottom:14px;
+      filter:drop-shadow(0 18px 34px rgba(0,0,0,0.9));
+      text-align:center;
+    }
+    .sg-eyebrow {
+      font-family:ui-monospace,Consolas,monospace; font-size:10px; font-weight:700;
+      letter-spacing:0.18em; color:var(--silver); text-transform:uppercase;
+    }
+    .sg-balance {
+      margin-top:5px; font-size:34px; font-weight:700;
+      background:linear-gradient(180deg, #ffffff 0%, #f7e0b0 60%, #c89f55 100%);
+      -webkit-background-clip:text; background-clip:text; color:transparent;
+      filter:drop-shadow(0 3px 12px rgba(0,0,0,0.95));
+      font-variant-numeric:tabular-nums;
+    }
+    .sg-btc {
+      margin-top:3px; font-family:ui-monospace,Consolas,monospace;
+      font-size:12px; color:var(--silver); letter-spacing:0.06em;
+    }
+    .vault-seal-tag {
+      display:inline-block; margin-top:8px; padding:3px 11px; border-radius:999px;
+      background:rgba(20,14,12,0.92); border:1px solid rgba(198,164,122,0.34);
+      font-family:ui-monospace,Consolas,monospace; font-size:9.5px; font-weight:700;
+      letter-spacing:0.12em; color:#e2cba8;
+    }
+    .vault-seal-tag.unlocked { border-color:var(--emerald); color:#6ee7b7; }
+
+    .silver-divider {
+      display:flex; align-items:center; gap:10px; margin:14px 2px 9px;
+      font-family:ui-monospace,Consolas,monospace; font-size:10px; font-weight:700;
+      letter-spacing:0.14em; color:#c7b296; text-transform:uppercase;
+    }
+    .silver-divider::before, .silver-divider::after {
+      content:""; flex:1; height:1px;
+      background:linear-gradient(90deg, transparent, rgba(198,164,122,0.38), rgba(201,30,48,0.45), transparent);
+    }
+
+    /* UNIFIED WARM SMOKED-TAN & CRIMSON LEFT-BORDER CARDS ACROSS ALL TABS */
+    .granite-panel {
+      background:linear-gradient(155deg, rgba(28,21,18,0.96) 0%, rgba(15,11,10,0.98) 100%);
+      border:1px solid rgba(198,164,122,0.20);
+      border-left:3px solid #c91e30;
+      border-radius:10px;
+      padding:14px 14px; margin-bottom:12px;
+      box-shadow:0 12px 26px rgba(0,0,0,0.80), inset 0 1px 0 rgba(226,196,154,0.10);
+    }
+    .silver-asset-frame {
+      padding:0; margin-bottom:9px;
+      background:transparent;
+      filter:none;
+    }
+    .silver-asset-row {
+      width:100%; cursor:pointer; text-align:left; color:var(--bone);
+      display:flex; align-items:center; justify-content:space-between; gap:11px;
+      padding:12px 13px;
+      background:linear-gradient(155deg, rgba(26,19,16,0.95) 0%, rgba(14,10,9,0.98) 100%);
+      border:1px solid rgba(198,164,122,0.18);
+      border-left:3px solid #c91e30;
+      border-radius:9px;
+      box-shadow:0 8px 18px rgba(0,0,0,0.72);
+    }
+    .silver-asset-row:active { background:#231814; border-color:rgba(201,30,48,0.72); }
+    .gem-socket {
+      width:36px; height:36px; flex-shrink:0; border-radius:50%;
+      display:flex; align-items:center; justify-content:center;
+      font-family:-apple-system,sans-serif; font-size:16px; font-weight:800; color:#fff;
+      border:none;
+      box-shadow:inset 0 2px 5px rgba(255,255,255,0.28), 0 4px 10px rgba(0,0,0,0.65);
+    }
+    .gem-socket.gold-gem { background:linear-gradient(145deg, #d99326, #8f520a); }
+    .gem-socket.ember-gem { background:linear-gradient(145deg, #c9461a, #7c1f08); }
+    .ledger-name { font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif; font-size:13.5px; font-weight:700; color:#f6ede0; letter-spacing:0.01em; }
+    .ledger-sub { font-family:-apple-system,sans-serif; font-size:10.5px; color:#b39b80; margin-top:2px; }
+    .ledger-val { font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif; font-size:13px; font-weight:700; text-align:right; color:#f6ede0; font-variant-numeric:tabular-nums; }
+    .ledger-fiat { font-family:ui-monospace,Consolas,monospace; font-size:10.5px; text-align:right; color:#4ade80; margin-top:2px; }
+
+    /* SWAP WELLS & CONTROLS (Unified Warm Smoked-Tan & Crimson) */
+    .carved-well {
+      background:#100b0a;
+      border:1px solid rgba(198,164,122,0.20);
+      border-radius:8px;
+      padding:12px 13px;
+      box-shadow:inset 0 3px 10px rgba(0,0,0,0.88);
+    }
+    .well-head {
+      display:flex; justify-content:space-between;
+      font-family:ui-monospace,Consolas,monospace; font-size:10px; color:#c4ae92;
+      letter-spacing:0.08em; margin-bottom:7px;
+    }
+    .well-main { display:flex; align-items:center; justify-content:space-between; gap:10px; }
+    .ore-badge {
+      display:inline-flex; align-items:center; gap:7px; padding:6px 12px 6px 9px;
+      background:linear-gradient(180deg, #271d18, #140e0c);
+      border:1px solid rgba(198,164,122,0.34); border-radius:999px;
+      font-family:-apple-system,sans-serif; font-size:12.5px; font-weight:700; color:#f6ede0;
+    }
+    .swap-amt-field {
+      background:transparent; border:none; outline:none; color:#f6ede0;
+      font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif; font-size:22px; font-weight:800;
+      text-align:right; width:100%; font-variant-numeric:tabular-nums;
+    }
+    .forge-flip-row { display:flex; justify-content:center; margin:-12px 0; position:relative; z-index:4; }
+    .forge-flip-btn {
+      width:40px; height:40px; cursor:pointer; color:#e2cba8; border-radius:50%;
+      background:linear-gradient(145deg, #2c201b, #140e0c);
+      border:1.5px solid rgba(201,30,48,0.75);
+      display:flex; align-items:center; justify-content:center;
+      box-shadow:0 6px 16px rgba(0,0,0,0.88);
+    }
+
+    .field-lbl {
+      display:block; margin:10px 0 5px;
+      font-family:ui-monospace,Consolas,monospace; font-size:10px; font-weight:700;
+      letter-spacing:0.10em; color:#cbb699; text-transform:uppercase;
+    }
+    .stone-input, .stone-textarea {
+      width:100%; min-height:44px; padding:10px 12px; border-radius:7px;
+      background:#100b0a; border:1px solid rgba(198,164,122,0.22);
+      color:#f6ede0; font-family:ui-monospace,Consolas,monospace; font-size:12.5px;
+      box-shadow:inset 0 3px 10px rgba(0,0,0,0.88); outline:none;
+    }
+    .stone-input:focus, .stone-textarea:focus { border-color:#e1cba6; }
+    .stone-textarea { min-height:72px; resize:vertical; }
+
+    .forged-cta {
+      width:100%; min-height:42px; margin-top:11px; cursor:pointer; border-radius:999px;
+      background:linear-gradient(180deg, #e1cba6 0%, #b59163 100%);
+      border:1px solid rgba(242,216,174,0.55); color:#160e0b;
+      font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif; font-size:11.5px; font-weight:800;
+      letter-spacing:0.10em; text-transform:uppercase;
+      box-shadow:0 6px 16px rgba(0,0,0,0.72), inset 0 1px 0 rgba(255,246,230,0.72);
+    }
+    .forged-secondary-row { display:flex; gap:8px; margin-top:9px; }
+    .forged-steel-btn {
+      flex:1; min-height:40px; padding:0 12px; cursor:pointer; border-radius:7px;
+      background:#17100e;
+      border:1px solid rgba(201,30,48,0.52); color:#e2cba8;
+      font-family:ui-monospace,Consolas,monospace; font-size:10px; font-weight:700;
+      letter-spacing:0.08em; text-transform:uppercase;
+    }
+    .forged-steel-btn:active { background:rgba(201,30,48,0.18); }
+
+    .swap-rail { display:grid; grid-template-columns:repeat(4,1fr); gap:6px; margin:11px 0; }
+    .rail-node {
+      text-align:center; padding:8px 4px; border-radius:7px;
+      font-family:ui-monospace,Consolas,monospace; font-size:9.5px; font-weight:700;
+      background:#100b0a; border:1px solid rgba(198,164,122,0.18); color:#9c8770;
+    }
+    .rail-node.active { border-color:#c91e30; color:#f6ede0; background:rgba(201,30,48,0.22); }
+    .rail-node.done { border-color:var(--emerald); color:#6ee7b7; background:rgba(22,196,142,0.15); }
+
+    .fee-grid { display:grid; grid-template-columns:repeat(3,1fr); gap:8px; margin-top:8px; }
+    .fee-chip {
+      padding:10px 6px; text-align:center; cursor:pointer; border-radius:7px;
+      background:#100b0a; border:1px solid rgba(198,164,122,0.20); color:#bfa88c;
+      font-family:ui-monospace,Consolas,monospace; font-size:10.5px; font-weight:700;
+    }
+    .fee-chip.active { border-color:#c91e30; color:#f6ede0; background:rgba(201,30,48,0.24); }
+
+    .item-pill {
+      display:flex; align-items:center; justify-content:space-between; gap:10px;
+      padding:11px 12px; margin-bottom:8px; border-radius:8px;
+      background:#100b0a; border:1px solid rgba(198,164,122,0.18);
+    }
+    .item-pill.frozen { opacity:0.58; border-style:dashed; }
+    .mono { font-family:ui-monospace,Consolas,monospace; font-size:11px; color:#b39b80; }
+
+    .toast-banner {
+      margin-top:10px; padding:10px 12px; border-radius:7px;
+      background:#120d0b; border-left:3px solid #c91e30;
+      border-top:1px solid rgba(198,164,122,0.16); border-right:1px solid rgba(198,164,122,0.16); border-bottom:1px solid rgba(198,164,122,0.16);
+      font-family:-apple-system,sans-serif; font-size:12px; color:#efe3d1; word-break:break-word;
+    }
+    .toast-banner.ok { border-left-color:var(--emerald); color:#6ee7b7; }
+    .toast-banner.err { border-left-color:var(--ruby-hi); color:#fda4af; }
+
+    /* SETTINGS TOGGLE ROW */
+    .setting-row {
+      display:flex; align-items:center; justify-content:space-between; gap:12px;
+      padding:12px; background:#100b0a; border:1px solid rgba(198,164,122,0.18); border-radius:8px;
+      margin-bottom:10px;
+    }
+    .toggle-btn {
+      min-width:64px; min-height:34px; cursor:pointer; border-radius:7px;
+      font-family:ui-monospace,Consolas,monospace; font-size:10.5px; font-weight:700;
+      border:1px solid rgba(198,164,122,0.34); background:#18110f;
+      color:#cbb699;
+    }
+    .toggle-btn.on {
+      background:linear-gradient(180deg, #b5122b, #720919);
+      border-color:#e5243b; color:#fff;
+    }
+
+    .pane { display:none; }
+    .pane.active { display:block; animation:chamberSlide 260ms cubic-bezier(0.22, 1, 0.36, 1); }
+    @keyframes chamberSlide {
+      from { opacity:0; transform:translateY(8px); }
+      to { opacity:1; transform:translateY(0); }
+    }
+
+    /* =====================================================================
+       TOP TEXT-PILL NAVIGATION BAR RIGHT BELOW HEADER TITLE (ZERO BOTTOM ROCKS)
+       ===================================================================== */
+    .top-pill-nav {
+      position:relative; z-index:2;
+      margin:-30px 0 0 26px;
+      padding:34px 12px 10px 10px;
+      background:linear-gradient(180deg, #080606 0%, #080606 88%, rgba(8,6,6,0) 100%);
+      pointer-events:auto;
+    }
+    .top-pill-nav-inner {
+      display:flex; align-items:center; justify-content:space-between; gap:5px;
+    }
+    .dock-tab {
+      flex:1; min-height:31px; padding:0 6px;
+      border-radius:999px;
+      background:rgba(24,18,15,0.94);
+      border:1px solid rgba(198,164,122,0.24);
+      color:#cbb699;
+      font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;
+      font-size:10px; font-weight:700; letter-spacing:0.05em; text-transform:uppercase;
+      display:inline-flex; align-items:center; justify-content:center;
+      white-space:nowrap; cursor:pointer;
+      box-shadow:0 4px 10px rgba(0,0,0,0.65);
+      transition:background 150ms ease, border-color 150ms ease, color 150ms ease, transform 120ms ease;
+    }
+    .dock-tab:active { transform:scale(0.95); }
+    .dock-tab.active {
+      background:linear-gradient(180deg, #c91e30 0%, #860d1b 100%);
+      border-color:#ef3b4e;
+      color:#ffffff;
+      box-shadow:0 0 12px rgba(201,30,48,0.52), 0 4px 10px rgba(0,0,0,0.75);
+    }
+  </style>
+</head>
+<body>
+  <!-- 2-BEAT CINEMA SPLASH: 1) DOORS OPEN STRAIGHT INTO 2) MYTHRIL SEAL ON RED-TINTED BACKDROP -> 3) CLEAN APP REVEAL -->
+  <div id="cavernIntro" class="cavern-intro" role="button" tabindex="0" aria-label="Mythril Wallet Opening Sequence — tap to skip">
+    <div class="splash-mythril-chamber" aria-hidden="true">
+      <img class="splash-mythril-seal" src="./assets/mythril-bronze-logo.webp" alt="Mythril Wallet Seal">
+      <div class="splash-mythril-title">MYTHRIL WALLET</div>
+      <div class="splash-mythril-sub">SELF-CUSTODY · TOR ENCRYPTED</div>
+    </div>
+    <div class="door-stage">
+      <div class="door-half left"></div>
+      <div class="door-half right"></div>
+    </div>
+  </div>
+
+  <!-- EXACT MOCKUP RUNES & STONE L-FRAME + FULL WALLET LOGO ON TOP + SLEEK TEXT-PILL NAV -->
+  <div class="lframe-left-rail" aria-hidden="true"></div>
+  <div class="lframe-left-rail-doc" aria-hidden="true"></div>
+  <div class="red-scroll-rail" aria-hidden="true"><div id="redScrollThumb" class="red-scroll-thumb"></div></div>
+  <img class="lframe-corner-logo" src="./assets/mythril-bronze-logo.webp" alt="Mythril Wallet Padlock Logo">
+  <header class="lframe-header">
+    <div class="lframe-header-slab">
+      <img class="lframe-header-img" src="./assets/header-mockup-runic.webp" alt="Mythril Wallet runic dark rock header">
+      <nav class="top-pill-nav" aria-label="Mythril Wallet Navigation">
+        <div class="top-pill-nav-inner">
+          <button type="button" class="dock-tab active" data-tab="welcome">Home</button>
+          <button type="button" class="dock-tab" data-tab="vault">Vault</button>
+          <button type="button" class="dock-tab" data-tab="swap">Swap</button>
+          <button type="button" class="dock-tab" data-tab="utxo">UTXO</button>
+          <button type="button" class="dock-tab" data-tab="settings">Settings</button>
+        </div>
+      </nav>
+    </div>
+  </header>
+
+  <main class="shell">
+    <!-- ACT 1: EXACT MOCKUP PORTFOLIO HERO + 4-ACTION BAR + SPARKLINE WATCHLIST -->
+    <section id="pane-welcome" class="pane active">
+      <!-- HERO PORTFOLIO VALUE CARD WITH LIVE SPARKLINE + SEE DETAILS -->
+      <div class="portfolio-hero-card">
+        <div class="portfolio-hero-top">
+          <div style="min-width:0;">
+            <div class="portfolio-label">Vault Balance</div>
+            <div id="heroFiatVal" class="portfolio-amount">0.00000000 BTC</div>
+            <div class="portfolio-delta-row">
+              <span id="heroDeltaAmt">SEALED</span>
+              <span id="heroDeltaPill" class="delta-pill">OFFLINE · ZERO CLEARNET</span>
+            </div>
+          </div>
+          <svg class="hero-spark-svg" viewBox="0 0 96 48" fill="none" aria-hidden="true">
+            <defs>
+              <linearGradient id="heroAreaGrad" x1="0" y1="0" x2="0" y2="1">
+                <stop offset="0%" stop-color="#dec6a0" stop-opacity="0.40"/>
+                <stop offset="100%" stop-color="#c91e30" stop-opacity="0"/>
+              </linearGradient>
+            </defs>
+            <path id="heroSparkArea" d="M2 42 L94 42 L94 48 L2 48 Z" fill="url(#heroAreaGrad)"/>
+            <path id="heroSparkLine" d="M2 42 L94 42" stroke="#8a7c66" stroke-width="1.6" stroke-dasharray="3 3" stroke-linecap="round"/>
+          </svg>
+        </div>
+        <button id="seeDetailsBtn" type="button" class="see-details-cta" data-jump="vault">See Details</button>
+      </div>
+
+      <!-- 4-COLUMN SEGMENTED QUICK BAR (Withdraw | Deposit | Swap | Analytics) -->
+      <div class="quick-four-bar">
+        <button type="button" class="quick-four-btn" data-jump="utxo">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M7 17L17 7M9 7h8v8"/></svg>
+          <span>Withdraw</span>
+        </button>
+        <button id="welcomeCreateBtn" type="button" class="quick-four-btn">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M17 7L7 17M15 17H7V9"/></svg>
+          <span>Deposit</span>
+        </button>
+        <button id="welcomeSwapBtn" type="button" class="quick-four-btn">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M17 3l4 4-4 4M3 7h18M7 21l-4-4 4-4M21 17H3"/></svg>
+          <span>Swap</span>
+        </button>
+        <button type="button" class="quick-four-btn" data-jump="vault">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 19V11M10 19V5M16 19v-8M22 19V9"/></svg>
+          <span>Analytics</span>
+        </button>
+      </div>
+
+      <!-- WATCHLIST / FAVORITE VAULT ASSETS WITH SPARKLINES -->
+      <div class="section-head-row">
+        <div class="section-head-title">Watchlist</div>
+        <button type="button" class="section-head-link" data-jump="vault">All Vaults →</button>
+      </div>
+      <div class="watchlist-stack">
+        <button type="button" class="watch-asset-card" data-jump="vault">
+          <div class="watch-left">
+            <div class="coin-disc btc">₿</div>
+            <div style="min-width:0;">
+              <div class="watch-sym">BTC</div>
+              <div class="watch-chg up">SegWit RBF</div>
+            </div>
+          </div>
+          <svg class="watch-spark" viewBox="0 0 64 26" fill="none" aria-hidden="true">
+            <path d="M2 14 L62 14" stroke="#8a7c66" stroke-width="1.6" stroke-dasharray="3 3" stroke-linecap="round"/>
+          </svg>
+          <div class="watch-right">
+            <div class="watch-usd" id="watchBtcUsd">0.0000 BTC</div>
+            <div class="watch-coin" id="colBtcVal">Self-Custody</div>
+          </div>
+        </button>
+
+        <button type="button" class="watch-asset-card" data-jump="swap">
+          <div class="watch-left">
+            <div class="coin-disc xmr">ɱ</div>
+            <div style="min-width:0;">
+              <div class="watch-sym">XMR</div>
+              <div class="watch-chg up">RingCT</div>
+            </div>
+          </div>
+          <svg class="watch-spark" viewBox="0 0 64 26" fill="none" aria-hidden="true">
+            <path d="M2 14 L62 14" stroke="#8a7c66" stroke-width="1.6" stroke-dasharray="3 3" stroke-linecap="round"/>
+          </svg>
+          <div class="watch-right">
+            <div class="watch-usd" id="watchXmrUsd">SHIELDED</div>
+            <div class="watch-coin" id="colXmrVal">0.0000 XMR</div>
+          </div>
+        </button>
+
+        <button type="button" class="watch-asset-card" data-jump="swap">
+          <div class="watch-left">
+            <div class="coin-disc ltc">Ł</div>
+            <div style="min-width:0;">
+              <div class="watch-sym">TOR SWAP</div>
+              <div class="watch-chg up">Tor v3 P2P</div>
+            </div>
+          </div>
+          <svg class="watch-spark" viewBox="0 0 64 26" fill="none" aria-hidden="true">
+            <path d="M2 14 L62 14" stroke="#c91e30" stroke-width="1.6" stroke-dasharray="3 3" stroke-linecap="round"/>
+          </svg>
+          <div class="watch-right">
+            <div class="watch-usd">BTC ↔ XMR</div>
+            <div class="watch-coin">Zero-KYC ASB</div>
+          </div>
+        </button>
+
+        <button type="button" class="watch-asset-card" data-jump="utxo">
+          <div class="watch-left">
+            <div class="coin-disc eth">◆</div>
+            <div style="min-width:0;">
+              <div class="watch-sym">UTXO</div>
+              <div class="watch-chg up" id="watchUtxoCount">0 Active</div>
+            </div>
+          </div>
+          <svg class="watch-spark" viewBox="0 0 64 26" fill="none" aria-hidden="true">
+            <path d="M2 14 L62 14" stroke="#8a7c66" stroke-width="1.6" stroke-dasharray="3 3" stroke-linecap="round"/>
+          </svg>
+          <div class="watch-right">
+            <div class="watch-usd">Coin Control</div>
+            <div class="watch-coin" id="watchUtxoFrozen">0 Frozen</div>
+          </div>
+        </button>
+      </div>
+
+      <!-- TRANSACTION LEDGER PANEL (Matches Reference Right Phone) -->
+      <div class="red-accent-panel">
+        <div class="panel-kicker">TRANSACTIONS</div>
+        <div class="tx-filter-row" id="txFilterRow">
+          <button type="button" class="tx-filter-chip active" data-tx-filter="all">All</button>
+          <button type="button" class="tx-filter-chip" data-tx-filter="deposit">Deposit</button>
+          <button type="button" class="tx-filter-chip" data-tx-filter="swap">Swap</button>
+          <button type="button" class="tx-filter-chip" data-tx-filter="withdraw">Withdraw</button>
+        </div>
+        <div id="homeTxList">
+          <div class="tx-row" data-tx-type="all">
+            <div>
+              <div class="tx-title">Vault Sealed · Zero Unverified Entries</div>
+              <div class="tx-sub">Unseal your vault to add watch-only UTXOs or record swap receipts</div>
+            </div>
+            <div class="tx-amt">0.00 BTC</div>
+          </div>
+        </div>
+      </div>
+
+      <!-- VAULT MODE & QUICK VAULT CONTROLS -->
+      <div class="red-accent-panel">
+        <div class="panel-kicker">VAULT MODE</div>
+        <div class="mode-seg-bar" id="vaultModeSeg">
+          <button type="button" class="mode-seg-btn active" data-mode="standard">STANDARD</button>
+          <button type="button" class="mode-seg-btn" data-mode="privacy">PRIVACY</button>
+          <button type="button" class="mode-seg-btn" data-mode="airgap">AIR-GAP</button>
+        </div>
+        <div id="vaultModeCaption" class="mode-caption">Balanced Tor-routed vault with AES-256-GCM seed protection enabled.</div>
+      </div>
+
+      <div class="red-accent-panel">
+        <div class="panel-kicker">VAULT SECURITY</div>
+        <div class="red-action-stack">
+          <button id="welcomeBackupBtn" type="button" class="red-outline-btn">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 2L4 6v6c0 5 3.5 9.5 8 10 4.5-.5 8-5 8-10V6l-8-4z"/></svg>
+            <span>BACKUP SEED VAULT</span>
+          </button>
+          <button id="welcomeDeleteBtn" type="button" class="red-outline-btn">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="M19 6l-1 14H6L5 6"/></svg>
+            <span>DELETE LOCAL WALLET</span>
+          </button>
+        </div>
+      </div>
+
+      <div class="red-accent-panel">
+        <div class="panel-kicker">SECURITY FEATURES</div>
+        <div class="feat-toggle-row">
+          <div>
+            <div class="feat-name">TOR CIRCUIT LOCK</div>
+            <div class="feat-desc">Fail-closed 127.0.0.1:9050 routing with zero OS DNS leaks.</div>
+          </div>
+          <button id="torLockSwitch" type="button" class="red-switch on" aria-label="Tor Circuit Lock"></button>
+        </div>
+        <div class="feat-toggle-row">
+          <div>
+            <div class="feat-name">CAVERN DOOR INTRO</div>
+            <div class="feat-desc">Show giant sealed doors sequence every time app launches.</div>
+          </div>
+          <button id="quickIntroSwitch" type="button" class="red-switch on" aria-label="Show Cavern Door Intro"></button>
+        </div>
+        <div class="feat-toggle-row">
+          <div>
+            <div class="feat-name">PRIVACY BALANCE MASK</div>
+            <div class="feat-desc">Hide fiat and coin amounts when in public view.</div>
+          </div>
+          <button id="quickMaskSwitch" type="button" class="red-switch" aria-label="Privacy Balance Mask"></button>
+        </div>
+      </div>
+
+      <div id="welcomeNoticeBox" class="toast-banner" role="status" aria-live="polite">Self-custody vault ready in offline fail-closed mode. Zero clearnet price feeds or telemetry.</div>
+    </section>
+
+    <!-- ACT 2: BALANCE DETAILS CHART + AES-256-GCM SEED VAULT (Matches Reference Left Phone) -->
+    <section id="pane-vault" class="pane">
+      <div class="portfolio-hero-card">
+        <div class="portfolio-label">Balance Details</div>
+        <div id="totalFiatText" class="portfolio-amount" style="margin-top:4px;">0.00000000 BTC</div>
+        <div style="display:flex;align-items:center;justify-content:space-between;margin-top:5px;">
+          <div id="totalBtcSub" class="mono">OFFLINE · NO CLEARNET FEED</div>
+          <div id="vaultChip" class="vault-seal-tag chamfer-sm" style="margin-top:0;">VAULT SEALED</div>
+        </div>
+        <svg id="balanceDetailChart" viewBox="0 0 320 96" style="width:100%;height:96px;margin-top:12px;display:block;" fill="none" aria-label="Recorded vault UTXO balance curve">
+          <defs>
+            <linearGradient id="detailAreaGrad" x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0%" stop-color="#dec6a0" stop-opacity="0.38"/>
+              <stop offset="100%" stop-color="#c91e30" stop-opacity="0"/>
+            </linearGradient>
+          </defs>
+          <path id="detailAreaPath" d="M4 86 L316 86 L316 94 L4 94 Z" fill="url(#detailAreaGrad)"/>
+          <path id="detailLinePath" d="M4 86 L316 86" stroke="#e2cca8" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+        </svg>
+        <div class="chart-tf-row" id="chartTfRow">
+          <button type="button" class="chart-tf-btn" data-tf="1H">1H</button>
+          <button type="button" class="chart-tf-btn active" data-tf="4H">4H</button>
+          <button type="button" class="chart-tf-btn" data-tf="1D">1D</button>
+          <button type="button" class="chart-tf-btn" data-tf="1W">1W</button>
+          <button type="button" class="chart-tf-btn" data-tf="1M">1M</button>
+          <button type="button" class="chart-tf-btn" data-tf="1Y">1Y</button>
+        </div>
+      </div>
+
+      <div class="silver-divider">VAULTED BULLION &amp; MITHRIL</div>
+
+      <div class="silver-asset-frame chamfer-md">
+        <button type="button" class="silver-asset-row chamfer-md" data-jump="utxo">
+          <div class="gem-socket gold-gem octa-cut">₿</div>
+          <div style="flex:1;min-width:0;">
+            <div class="ledger-name">Bitcoin Bullion</div>
+            <div class="ledger-sub">Native SegWit · RBF Coin Control</div>
+          </div>
+          <div>
+            <div id="btcRowBal" class="ledger-val">0.00000000 BTC</div>
+            <div id="btcRowFiat" class="ledger-fiat">WATCH-ONLY</div>
+          </div>
+        </button>
+      </div>
+
+      <div class="silver-asset-frame chamfer-md">
+        <button type="button" class="silver-asset-row chamfer-md" data-jump="swap">
+          <div class="gem-socket ember-gem octa-cut">ɱ</div>
+          <div style="flex:1;min-width:0;">
+            <div class="ledger-name">Monero Mithril</div>
+            <div class="ledger-sub">RingCT Private · Atomic Forge</div>
+          </div>
+          <div>
+            <div id="xmrRowBal" class="ledger-val">0.000000 XMR</div>
+            <div id="xmrRowFiat" class="ledger-fiat">SHIELDED</div>
+          </div>
+        </button>
+      </div>
+
+      <div class="silver-divider">CREATE, UNSEAL &amp; BACKUP SEED VAULT</div>
+      <div class="granite-panel chamfer-md">
+        <label class="field-lbl" for="vaultPassInput">MASTER VAULT PASSPHRASE (12+ CHARS)</label>
+        <input id="vaultPassInput" class="stone-input chamfer-sm" type="password" placeholder="Enter strong passphrase (12+ characters)..." autocomplete="off">
+        <label class="field-lbl" for="vaultPassConfirmInput">CONFIRM PASSPHRASE (NEW VAULT ONLY)</label>
+        <input id="vaultPassConfirmInput" class="stone-input chamfer-sm" type="password" placeholder="Re-enter passphrase when creating new vault..." autocomplete="off">
+        <button id="unlockVaultBtn" type="button" class="forged-cta chamfer-sm">Create / Unseal Encrypted Vault</button>
+        <div class="forged-secondary-row">
+          <button id="genSeedBtn" type="button" class="forged-steel-btn chamfer-sm">Forge 128-Bit Seed</button>
+          <button id="wipeVaultBtn" type="button" class="forged-steel-btn chamfer-sm">Delete Wallet</button>
+        </div>
+        <div id="seedDisplayBox" class="toast-banner ok" role="status" aria-live="polite" style="display:none;"></div>
+        <div id="vaultStatusBox" class="toast-banner" role="status" aria-live="polite">PBKDF2-SHA256 (600,000 iterations) + AES-256-GCM local encryption.</div>
+      </div>
+
+      <div class="silver-divider">ENCRYPTED ORDER &amp; SWAP LEDGER</div>
+      <div class="granite-panel chamfer-md">
+        <label class="field-lbl" for="orderLabelInput">ORDER OR SWAP REFERENCE</label>
+        <input id="orderLabelInput" class="stone-input chamfer-sm" type="text" placeholder="e.g., BTC->XMR Atomic Swap #0412">
+        <label class="field-lbl" for="orderNotesInput">TXID / COUNTERPARTY / NOTES</label>
+        <textarea id="orderNotesInput" class="stone-textarea chamfer-sm" placeholder="Encrypted locally with AES-256-GCM..."></textarea>
+        <button id="saveOrderBtn" type="button" class="forged-cta chamfer-sm">Seal Encrypted Receipt</button>
+        <div id="ordersList" style="margin-top:10px;"></div>
+      </div>
+    </section>
+
+    <!-- CHAMBER 3: SILVER, GOLD & GRANITE ATOMIC EXCHANGE -->
+    <section id="pane-swap" class="pane">
+      <div class="silver-divider">DARK ARTS ATOMIC EXCHANGE · ZERO-KYC</div>
+      <div class="granite-panel chamfer-lg">
+        <div class="carved-well chamfer-sm">
+          <div class="well-head"><span>YOU SEND</span><span id="swapAvailLabel">Avail: 0.000000 BTC</span></div>
+          <div class="well-main">
+            <div class="ore-badge chamfer-sm"><span id="fromCoinIcon">₿</span><span id="fromCoinSym">BTC</span></div>
+            <input id="swapAmtInput" class="swap-amt-field" type="number" step="0.001" min="0.001" value="0.010">
+          </div>
+        </div>
+
+        <div class="forge-flip-row">
+          <button id="flipSwapBtn" type="button" class="forge-flip-btn octa-cut" aria-label="Flip Swap Pair">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M7 16V4m0 0L3 8m4-4l4 4"/><path d="M17 8v12m0 0l4-4m-4 4l-4-4"/></svg>
+          </button>
+        </div>
+
+        <div class="carved-well chamfer-sm">
+          <div class="well-head"><span>COUNTERPARTY RATE</span><span>NO CLEARNET ORACLE</span></div>
+          <div class="well-main">
+            <div class="ore-badge chamfer-sm"><span id="toCoinIcon">ɱ</span><span id="toCoinSym">XMR</span></div>
+            <div id="swapEstOut" class="swap-amt-field" style="color:var(--gold-hi);font-size:16px;">PEER-TO-PEER ASB</div>
+          </div>
+        </div>
+
+        <div style="display:flex;align-items:center;justify-content:space-between;margin:12px 0 6px;">
+          <label class="field-lbl" style="margin:0;">TOR SWAP MAKER V3 .ONION</label>
+          <button id="toggleSwapHelpBtn" type="button" class="forged-steel-btn chamfer-sm" style="flex:0 0 auto;min-height:28px;padding:0 10px;font-size:9.5px;">Where do these come from?</button>
+        </div>
+        <div id="swapHelpBox" class="toast-banner" style="display:none;margin:0 0 10px;font-size:11.5px;line-height:1.45;">
+          Mythril verifies a peer-to-peer ASB maker's 56-character Tor v3 .onion checksum (SHA3-256) and probes reachability strictly through 127.0.0.1:9050 SOCKS5. Zero clearnet price oracles or custody are ever used.
+        </div>
+
+        <div class="fee-grid" id="asbModeGrid" style="grid-template-columns:1fr 1fr;margin-top:0;margin-bottom:8px;">
+          <button type="button" class="fee-chip chamfer-sm active" data-asb-mode="custom">CUSTOM .ONION<br>Verified ASB Maker</button>
+          <button type="button" class="fee-chip chamfer-sm" data-asb-mode="auto">RENDEZVOUS<br>Info / Discovery</button>
+        </div>
+        <div id="customAsbWrap" style="display:block;margin-bottom:8px;">
+          <input id="asbOnionInput" class="stone-input chamfer-sm" type="text" placeholder="Paste 56-char v3 .onion maker address...">
+        </div>
+
+        <div id="swapRail" class="swap-rail">
+          <div class="rail-node chamfer-sm active">1. VERIFY</div>
+          <div class="rail-node chamfer-sm">2. PROBE</div>
+          <div class="rail-node chamfer-sm">3. LOG</div>
+          <div class="rail-node chamfer-sm">4. SEALED</div>
+        </div>
+
+        <button id="quoteSwapBtn" type="button" class="forged-cta chamfer-sm">Verify &amp; Probe Maker Over Tor</button>
+        <div class="forged-secondary-row">
+          <button id="advanceSwapBtn" type="button" class="forged-steel-btn chamfer-sm">Log Encrypted Swap Intent</button>
+        </div>
+        <div id="exchangeStatusBox" class="toast-banner">Enter a verified 56-char Tor v3 .onion ASB maker to test reachability over 127.0.0.1:9050.</div>
+      </div>
+    </section>
+
+    <!-- CHAMBER 4: UTXO COIN CONTROL & AIR-GAP PSBT -->
+    <section id="pane-utxo" class="pane">
+      <div class="silver-divider">UTXO COIN CONTROL · ANTI-DUSTING</div>
+      <div class="granite-panel chamfer-md">
+        <div id="utxoList"></div>
+        <label class="field-lbl" for="newUtxoTxidInput">ADD WATCH-ONLY UTXO (64-HEX TXID:VOUT)</label>
+        <input id="newUtxoTxidInput" class="stone-input chamfer-sm" type="text" placeholder="64-char hex txid:vout (e.g., 4a5e...0000:0)">
+        <div style="display:flex;gap:8px;margin-top:8px;">
+          <input id="newUtxoBtcInput" class="stone-input chamfer-sm" type="number" step="0.00000001" min="0.00000001" placeholder="BTC amount (e.g. 0.0150)">
+          <input id="newUtxoLabelInput" class="stone-input chamfer-sm" type="text" placeholder="Label (e.g. Cold Deposit)">
+        </div>
+        <div class="forged-secondary-row" style="margin-bottom:10px;">
+          <button id="addUtxoBtn" type="button" class="forged-steel-btn chamfer-sm">Record Watch-Only UTXO</button>
+        </div>
+        <label class="field-lbl" for="sendAddrInput">DESTINATION ADDRESS</label>
+        <input id="sendAddrInput" class="stone-input chamfer-sm" type="text" placeholder="bc1q... or 95-char Monero address">
+        <label class="field-lbl">NETWORK FEE TIER (BIP-125 RBF)</label>
+        <div class="fee-grid" id="feeGrid">
+          <button type="button" class="fee-chip chamfer-sm" data-fee="4">ECONOMY<br>4 sat/vB</button>
+          <button type="button" class="fee-chip chamfer-sm active" data-fee="12">STANDARD<br>12 sat/vB</button>
+          <button type="button" class="fee-chip chamfer-sm" data-fee="28">PRIORITY<br>28 sat/vB</button>
+        </div>
+        <button id="validateAddrBtn" type="button" class="forged-cta chamfer-sm">Validate &amp; Build Unsigned PSBT</button>
+        <div id="sendStatusBox" class="toast-banner">Freeze suspicious dust UTXOs above before building an unsigned transaction.</div>
+      </div>
+
+      <div class="silver-divider">AIR-GAP BIP-174 PSBT INSPECTOR</div>
+      <div class="granite-panel chamfer-md">
+        <textarea id="psbtInput" class="stone-textarea chamfer-sm" placeholder="Paste Base64 or Hex PSBT payload..."></textarea>
+        <div class="forged-secondary-row">
+          <button id="inspectPsbtBtn" type="button" class="forged-steel-btn chamfer-sm">Inspect PSBT Offline</button>
+        </div>
+        <div id="psbtStatusBox" class="toast-banner">Verifies BIP-174 magic header (70736274ff) offline with zero network calls.</div>
+      </div>
+    </section>
+
+    <!-- CHAMBER 5: SETTINGS & TOR GATE -->
+    <section id="pane-settings" class="pane">
+      <div class="silver-divider">VAULT STATUS &amp; QUICK LOCK</div>
+      <div class="granite-panel chamfer-md">
+        <div class="setting-row chamfer-sm">
+          <div>
+            <div style="font-size:13px;font-weight:700;color:var(--gold-hi);" id="torHudText">TOR: STANDBY</div>
+            <div class="mono">Embedded Tor 0.4.8.16 · Mask balances or lock vault immediately</div>
+          </div>
+          <div style="display:flex;gap:6px;">
+            <button id="privacyEyeBtn" type="button" class="toggle-btn chamfer-sm" style="min-width:54px;">MASK</button>
+            <button id="panicLockBtn" type="button" class="toggle-btn chamfer-sm" style="min-width:54px;border-color:#e5243b;color:#ffd6dc;background:linear-gradient(180deg,#750c1d,#3b050e);">LOCK</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="silver-divider">VAULT PREFERENCES &amp; INTRO</div>
+      <div class="granite-panel chamfer-md">
+        <div class="setting-row chamfer-sm">
+          <div>
+            <div style="font-size:13px;font-weight:700;color:var(--gold-hi);">Show Cavern Intro on Launch</div>
+            <div class="mono">Plays the sealed doors sequence every time unless turned off</div>
+          </div>
+          <button id="introSettingToggle" type="button" class="toggle-btn on chamfer-sm">ON</button>
+        </div>
+        <div class="forged-secondary-row">
+          <button id="replayIntroBtn" type="button" class="forged-steel-btn chamfer-sm">Replay Cavern Doors Intro</button>
+        </div>
+      </div>
+
+      <div class="silver-divider">TOR GATE &amp; ELECTRUM PRIVACY</div>
+      <div class="granite-panel chamfer-md">
+        <label class="field-lbl" for="electrumOnionInput">ELECTRUM / ASB V3 .ONION ENDPOINT</label>
+        <input id="electrumOnionInput" class="stone-input chamfer-sm" type="text" placeholder="Paste 56-character v3 .onion address...">
+        <button id="pingTorBtn" type="button" class="forged-cta chamfer-sm">Verify Checksum &amp; Ping Over Tor</button>
+        <div class="forged-secondary-row">
+          <button id="newNymBtn" type="button" class="forged-steel-btn chamfer-sm">Rotate Tor Circuit</button>
+          <button id="clearOrdersBtn" type="button" class="forged-steel-btn chamfer-sm">Shred Receipts</button>
+        </div>
+        <div id="torSecStatusBox" class="toast-banner">Tor standby — native Android and iOS apps bootstrap embedded Tor on 127.0.0.1:9050 with zero clearnet fallback.</div>
+      </div>
+    </section>
+  </main>
+
+  <script src="./app.js"></script>
+</body>
+</html>
